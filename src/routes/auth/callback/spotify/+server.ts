@@ -50,6 +50,19 @@ export async function GET(event: RequestEvent): Promise<Response> {
 		});
 
 		if (!spotifyUserResponse.ok) {
+			console.error(
+				'Spotify /v1/me failed:',
+				spotifyUserResponse.status,
+				await spotifyUserResponse.text()
+			);
+			// Dev-mode Spotify apps 403 every API call for accounts not on the allowlist,
+			// or for everyone if the app owner's Premium has lapsed.
+			if (spotifyUserResponse.status === 403) {
+				return new Response(
+					'Spotify refused access for this account. In the Spotify Developer Dashboard, add this account under User Management (development mode allows up to 5 users), and make sure the app owner has an active Spotify Premium subscription.',
+					{ status: 403 }
+				);
+			}
 			return new Response('Failed to fetch Spotify user', { status: 500 });
 		}
 
