@@ -1,12 +1,31 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
 	import { goto } from '$app/navigation';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
+	import {
+		Check,
+		ChevronLeft,
+		Disc3,
+		Ellipsis,
+		Laptop,
+		Pause,
+		Play,
+		RefreshCw,
+		RotateCcw,
+		Smartphone,
+		Sparkles,
+		Speaker,
+		Square,
+		Tv
+	} from 'lucide-svelte';
+	import { Button } from '$lib/components/ui/button';
+	import Sheet from '$lib/components/sheet.svelte';
+	import { DECADES, decadeOf, timelinePosition, SPECTRUM } from '$lib/decades';
+	import { haptic } from '$lib/utils';
 	import { parsePlaylistState, STORAGE_KEY } from '$lib/config/playlist-state';
 	import { createSpotifyPlayer } from '$lib/client/spotify-player.svelte';
 
-	let currentTrack: Track | null = $state(null);
+	let currentTrack = $state<Track | null>(null);
 	let isRevealed = $state(false);
 	let loading = $state(false);
 	let errorMessage = $state('');
@@ -18,16 +37,32 @@
 	let songsPlayed = $state(0);
 	let clearPending = $state(false);
 	let clearSuccess = $state(false);
+	let menuOpen = $state(false);
+	let toggling = $state(false);
+	let refreshingDevices = $state(false);
+	// Set after a few seconds of waiting, so slow networks get an explanation.
+	let slow = $state(false);
 
 	// AI check of the original release year (Spotify often reports the
 	// compilation/remaster year). Reset on every new track.
 	let aiCheck = $state<
 		| { status: 'idle' }
 		| { status: 'loading' }
-		| { status: 'done'; year: number; confidence: 'high' | 'medium' | 'low'; note: string }
+		| {
+				status: 'done';
+				year: number;
+				confidence: 'high' | 'medium' | 'low';
+				note: string;
+		  }
 		| { status: 'error'; message: string }
 	>({ status: 'idle' });
 	const aiYear = $derived(aiCheck.status === 'done' ? aiCheck.year : null);
+	const year = $derived(aiYear ?? currentTrack?.releaseYear ?? null);
+	const revealedYear = $derived(isRevealed ? year : null);
+	// The decade colour floods the screen on reveal; violet ambience before.
+	const era = $derived(
+		revealedYear !== null ? decadeOf(revealedYear).color : '#6d4aff'
+	);
 
 	// Playback mode: 'sdk' = this browser tab is the Spotify device (audio plays
 	// here); 'connect' = control an external Spotify device (fallback).
@@ -44,7 +79,9 @@
 	const activeDeviceId = $derived(
 		mode === 'sdk' ? player.deviceId : connectDeviceId
 	);
-	const isPlaying = $derived(mode === 'sdk' ? player.isPlaying : connectIsPlaying);
+	const isPlaying = $derived(
+		mode === 'sdk' ? player.isPlaying : connectIsPlaying
+	);
 
 	interface Track {
 		id: string;
@@ -61,6 +98,23 @@
 		type: string;
 		is_active: boolean;
 	}
+
+	type SongResult =
+		| { kind: 'track'; track: Track }
+		| { kind: 'rateLimited' }
+		| { kind: 'reauth' }
+		| { kind: 'error'; message: string };
+
+	// The next song is fetched while the current one plays, so "Neste sang"
+	// only waits for the play command — the big win on slow networks.
+	let upNext: Promise<SongResult> | null = null;
+
+	const VINYL_LABEL = `conic-gradient(${DECADES.map((d) => d.color).join(', ')}, ${DECADES[0].color})`;
+	const deviceIcons: Record<string, typeof Speaker> = {
+		smartphone: Smartphone,
+		computer: Laptop,
+		tv: Tv
+	};
 
 	onMount(async () => {
 		// Get session data from localStorage
@@ -82,6 +136,15 @@
 
 		// iOS suspends the tab on lock; re-register the device when we return.
 		document.addEventListener('visibilitychange', handleVisibility);
+	});
+
+	$effect(() => {
+		if (!loading) return;
+		const timer = setTimeout(() => (slow = true), 4000);
+		return () => {
+			clearTimeout(timer);
+			slow = false;
+		};
 	});
 
 	// Screen Wake Lock keeps the host screen awake during play so the tab is
@@ -156,10 +219,11 @@
 		}
 	});
 
-	// The browser tab is the device in SDK mode → no picker needed once ready.
-	const showDeviceUi = $derived(mode === 'connect' && showDeviceSelector);
 	const sdkConnecting = $derived(
 		mode === 'sdk' && (player.status === 'idle' || player.status === 'loading')
+	);
+	const showTapToPlay = $derived(
+		mode === 'sdk' && !!currentTrack && (player.needsGesture || needsResume)
 	);
 
 	// Fetch the current Spotify device list and reconcile the selected device.
@@ -182,14 +246,15 @@
 			if (availableDevices.length === 0) {
 				connectDeviceId = null;
 				errorMessage =
-					'Ingen Spotify-enheter funnet. Åpne Spotify på enheten og prøv igjen.';
+					'Fant ingen Spotify-enheter. Åpne Spotify på enheten og prøv igjen.';
 				showDeviceSelector = true;
 				return false;
 			}
 
 			// Keep current selection if it's still present
 			const stillPresent =
-				connectDeviceId && availableDevices.some((d) => d.id === connectDeviceId);
+				connectDeviceId &&
+				availableDevices.some((d) => d.id === connectDeviceId);
 
 			if (stillPresent) {
 				return true;
@@ -217,6 +282,22 @@
 		}
 	}
 
+	async function refreshDevices() {
+		refreshingDevices = true;
+		await loadDevices();
+		refreshingDevices = false;
+	}
+
+	function pickDevice(id: string) {
+		connectDeviceId = id;
+		showDeviceSelector = false;
+		errorMessage = '';
+		// Resume the in-progress song on the newly picked device
+		if (currentTrack && !isPlaying) {
+			playSong(currentTrack.id);
+		}
+	}
+
 	// Resolve the device to target for the current mode. In SDK mode that's the
 	// browser tab itself; in connect mode it's a (re-resolved) external device.
 	async function ensureDevice(): Promise<string | null> {
@@ -229,7 +310,45 @@
 		return ok ? connectDeviceId : null;
 	}
 
+	async function requestSong(): Promise<SongResult> {
+		const failed = 'Kunne ikke laste neste sang. Prøv igjen.';
+		try {
+			const response = await fetch('/api/spotify/songs/random', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					sessionId,
+					selectedDefaultPlaylists: selectedDefaults,
+					customPlaylistUris
+				})
+			});
+
+			if (response.status === 429) return { kind: 'rateLimited' };
+
+			const data = await response.json();
+			if (!response.ok) {
+				if (data.requiresReauth) return { kind: 'reauth' };
+				return { kind: 'error', message: data.error || failed };
+			}
+			if (!data.track) return { kind: 'error', message: failed };
+			return { kind: 'track', track: data.track };
+		} catch {
+			return { kind: 'error', message: failed };
+		}
+	}
+
+	function prefetchNext() {
+		upNext = requestSong();
+		upNext.then((result) => {
+			// Warm the image cache so the reveal shows the cover instantly.
+			if (result.kind === 'track' && result.track.albumArt) {
+				new Image().src = result.track.albumArt;
+			}
+		});
+	}
+
 	async function getNextSong() {
+		haptic();
 		// Keep the screen awake (requested from the user gesture so it isn't denied).
 		requestWakeLock();
 		// iOS: unlock audio inside the user gesture. Await so the unlock completes
@@ -244,44 +363,29 @@
 		aiCheck = { status: 'idle' };
 
 		try {
-			const response = await fetch('/api/spotify/songs/random', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					sessionId,
-					selectedDefaultPlaylists: selectedDefaults,
-					customPlaylistUris
-				})
-			});
+			const prefetched = upNext ? await upNext : null;
+			upNext = null;
+			// A failed prefetch may be stale (network blip) — ask again.
+			const result =
+				prefetched?.kind === 'track' ? prefetched : await requestSong();
 
-			if (response.status === 429) {
+			if (result.kind === 'rateLimited') {
 				rateLimited = true;
 				return;
 			}
-
-			if (!response.ok) {
-				const error = await response.json();
-
-				if (error.requiresReauth) {
-					requiresReauth = true;
-					return;
-				}
-
-				errorMessage =
-					error.error || 'Kunne ikke laste neste sang. Prøv igjen.';
+			if (result.kind === 'reauth') {
+				requiresReauth = true;
+				return;
+			}
+			if (result.kind === 'error') {
+				errorMessage = result.message;
 				return;
 			}
 
-			const data = await response.json();
-			currentTrack = data.track;
+			currentTrack = result.track;
 			songsPlayed += 1;
-
-			if (currentTrack) {
-				// Play the track
-				await playSong(currentTrack.id);
-			}
-		} catch {
-			errorMessage = 'Kunne ikke laste neste sang. Prøv igjen.';
+			await playSong(result.track.id);
+			if (!requiresReauth) prefetchNext();
 		} finally {
 			loading = false;
 		}
@@ -291,7 +395,10 @@
 
 	// Issue a single play request. With trackId → start that track; without →
 	// resume the current track on the device.
-	async function sendPlay(deviceId: string, trackId?: string): Promise<PlayResult> {
+	async function sendPlay(
+		deviceId: string,
+		trackId?: string
+	): Promise<PlayResult> {
 		try {
 			const res = await fetch('/api/spotify/player/play', {
 				method: 'PUT',
@@ -315,7 +422,7 @@
 			// No device: in connect mode show the picker; in SDK mode the player
 			// isn't ready yet (rare) — surface a short message.
 			if (mode === 'connect') showDeviceSelector = true;
-			else errorMessage = 'Avspilling er ikke klar ennå. Prøv igjen.';
+			else errorMessage = 'Avspillingen er ikke klar ennå. Prøv igjen.';
 			return;
 		}
 
@@ -345,20 +452,21 @@
 				// External device vanished mid-game (typical on iOS app).
 				connectDeviceId = null;
 				errorMessage =
-					'Spotify-enheten er ikke lenger tilgjengelig. Åpne Spotify på enheten igjen og velg den.';
+					'Spotify-enheten er borte. Åpne Spotify på enheten igjen og velg den.';
 				await loadDevices();
 				showDeviceSelector = true;
 			} else {
-				errorMessage = 'Nettleser-avspilleren mistet tilkoblingen. Prøv igjen.';
+				errorMessage = 'Avspilleren mistet tilkoblingen. Prøv igjen.';
 			}
 			return;
 		}
 
-		errorMessage = 'Avspilling feilet. Sjekk at Spotify er åpen på enheten.';
+		errorMessage = 'Avspillingen feilet. Sjekk at Spotify er åpen på enheten.';
 	}
 
 	async function revealSong() {
 		isRevealed = true;
+		haptic([12, 60, 24]);
 
 		// Pause playback when revealing the song
 		if (isPlaying) {
@@ -399,11 +507,16 @@
 			if (currentTrack?.id !== track.id) return;
 
 			aiCheck = response.ok
-				? { status: 'done', year: data.year, confidence: data.confidence, note: data.note }
-				: { status: 'error', message: data.error || 'AI-sjekk feilet.' };
+				? {
+						status: 'done',
+						year: data.year,
+						confidence: data.confidence,
+						note: data.note
+					}
+				: { status: 'error', message: data.error || 'AI-sjekken feilet.' };
 		} catch {
 			if (currentTrack?.id === track.id) {
-				aiCheck = { status: 'error', message: 'AI-sjekk feilet.' };
+				aiCheck = { status: 'error', message: 'AI-sjekken feilet.' };
 			}
 		}
 	}
@@ -422,10 +535,10 @@
 					if (mode === 'connect') connectIsPlaying = false;
 				} else {
 					const error = await response.json();
-					errorMessage = error.error || 'Failed to control playback';
+					errorMessage = error.error || 'Klarte ikke å pause.';
 				}
 			} catch {
-				errorMessage = 'Failed to control playback';
+				errorMessage = 'Klarte ikke å pause.';
 			}
 			return;
 		}
@@ -435,7 +548,7 @@
 		if (requiresReauth) return;
 		if (!targetDevice) {
 			if (mode === 'connect') showDeviceSelector = true;
-			else errorMessage = 'Avspilling er ikke klar ennå. Prøv igjen.';
+			else errorMessage = 'Avspillingen er ikke klar ennå. Prøv igjen.';
 			return;
 		}
 
@@ -465,16 +578,26 @@
 			if (mode === 'connect') {
 				connectDeviceId = null;
 				errorMessage =
-					'Spotify-enheten er ikke lenger tilgjengelig. Åpne Spotify på enheten igjen og velg den.';
+					'Spotify-enheten er borte. Åpne Spotify på enheten igjen og velg den.';
 				await loadDevices();
 				showDeviceSelector = true;
 			} else {
-				errorMessage = 'Nettleser-avspilleren mistet tilkoblingen. Prøv igjen.';
+				errorMessage = 'Avspilleren mistet tilkoblingen. Prøv igjen.';
 			}
 			return;
 		}
 
-		errorMessage = 'Failed to control playback';
+		errorMessage = 'Klarte ikke å starte avspillingen.';
+	}
+
+	async function onTogglePress() {
+		haptic();
+		toggling = true;
+		try {
+			await togglePlayback();
+		} finally {
+			toggling = false;
+		}
 	}
 
 	async function clearHistory() {
@@ -488,14 +611,15 @@
 			if (res.ok) {
 				songsPlayed = 0;
 				clearSuccess = true;
+				haptic();
 				setTimeout(() => {
 					clearSuccess = false;
 				}, 2000);
 			} else {
-				errorMessage = 'Klarte ikke å tømme historikk';
+				errorMessage = 'Klarte ikke å tømme historikken.';
 			}
 		} catch {
-			errorMessage = 'Klarte ikke å tømme historikk';
+			errorMessage = 'Klarte ikke å tømme historikken.';
 		}
 	}
 
@@ -507,361 +631,582 @@
 </script>
 
 <svelte:head>
-	<title>Play - Mixster</title>
+	<title>Spill – Mixster</title>
 </svelte:head>
 
-<div
-	class="min-h-screen p-4 md:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-gray-950 relative"
->
-	<!-- Decorative background gradient -->
-	<div
-		class="absolute inset-0 bg-linear-to-br from-purple-600/5 via-pink-500/5 to-orange-400/5 pointer-events-none"
-	></div>
+<div class="relative flex h-dvh flex-col overflow-hidden" style:--era={era}>
+	<div class={['era-glow', isRevealed && 'on']} aria-hidden="true"></div>
 
-	<div class="max-w-2xl mx-auto space-y-6 relative z-10">
-		<!-- Header -->
-		<div class="flex items-center justify-center sm:justify-between">
-			<div class="flex items-center gap-2">
-				<h1
-					class="text-3xl md:text-4xl font-bold bg-linear-to-r from-purple-600 via-pink-500 to-orange-400 bg-clip-text text-transparent"
-					style="font-family: 'Monoton', sans-serif;"
-				>
-					mixster
-				</h1>
-				<!-- Always-visible reload: the only escape hatch in standalone PWA
-				     mode, where there is no browser reload button. -->
-				<Button
-					variant="ghost"
-					size="sm"
-					onclick={() => location.reload()}
-					title="Last inn på nytt"
-					class="text-xl px-2"
-				>
-					↻
-				</Button>
-			</div>
-			{#if songsPlayed > 0}
-				<span class="text-base text-muted-foreground hidden sm:block"
-					>{songsPlayed}
-					{songsPlayed === 1 ? 'sang' : 'sanger'} spilt</span
-				>
-			{/if}
-			<div class="hidden sm:flex gap-2">
-				<Button
-					variant={clearPending ? 'destructive' : 'outline'}
-					size="sm"
-					onclick={clearHistory}
-					onblur={() => {
-						clearPending = false;
-					}}
-				>
-					{clearSuccess
-						? 'Slettet!'
-						: clearPending
-							? 'Bekreft?'
-							: 'TØM HISTORIKK'}
-				</Button>
-				<Button variant="outline" size="sm" onclick={endGame}
-					>AVSLUTT SPILL</Button
-				>
-			</div>
+	<header class="relative z-10 pt-safe">
+		<div class="mx-auto flex h-11 max-w-lg items-center justify-between px-1.5">
+			<a href="/setup" class="nav-btn pr-2 text-[17px]">
+				<ChevronLeft class="size-7" aria-hidden="true" />
+				Lister
+			</a>
+			<span class="text-[15px] font-semibold text-muted tabular-nums">
+				{songsPlayed > 0 ? `Sang ${songsPlayed}` : ''}
+			</span>
+			<button
+				class="nav-btn"
+				aria-label="Meny"
+				onclick={() => (menuOpen = true)}
+			>
+				<Ellipsis class="size-6" />
+			</button>
 		</div>
+	</header>
 
-		<!-- Player Status -->
-		<div class="text-center">
-			{#if requiresReauth}
+	<main class="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
+		<div
+			class="m-auto flex w-full max-w-lg flex-col items-center gap-4 px-6 py-3"
+		>
+			<!-- The card: a spinning record until the reveal flips it to the cover -->
+			<div class="card">
 				<div
-					class="bg-orange-500/10 border border-orange-500/50 rounded-lg p-4 space-y-3"
+					class={['card-inner', isRevealed && currentTrack && 'flipped']}
+					aria-hidden={!isRevealed}
 				>
-					<p class="text-base font-semibold">Spotify-økt utløpt</p>
-					<p class="text-sm text-muted-foreground">
-						Logg inn på nytt for å fortsette.
-					</p>
-					<Button variant="outline" onclick={() => goto('/auth/login/spotify')}
-						>Logg inn igjen</Button
-					>
-				</div>
-			{:else if rateLimited}
-				<div
-					class="bg-yellow-500/10 border border-yellow-500/50 rounded-lg p-4 space-y-3"
-				>
-					<p class="text-base">
-						Spotify er overbelastet. Vent litt og prøv igjen.
-					</p>
-					<Button
-						variant="outline"
-						size="sm"
-						onclick={() => {
-							rateLimited = false;
-							getNextSong();
-						}}>PRØV IGJEN</Button
-					>
-				</div>
-			{:else if sdkConnecting}
-				<div class="p-4 md:p-6 rounded-lg bg-card/50 space-y-2">
-					<p class="text-base text-muted-foreground animate-pulse">
-						Kobler til nettleser-avspilling…
-					</p>
-				</div>
-			{:else if showDeviceUi && availableDevices.length > 0}
-				<div class="p-4 md:p-6 rounded-lg bg-card/50 space-y-4">
-					<p class="text-lg font-semibold">Velg en enhet:</p>
-					<p class="text-xs text-muted-foreground">
-						Nettleser-avspilling utilgjengelig — bruker tilkoblet enhet.
-					</p>
-					{#if errorMessage}
-						<p class="text-sm text-destructive">{errorMessage}</p>
-					{/if}
-					<div class="space-y-2">
-						{#each availableDevices as device (device.id)}
-							<Button
-								variant={connectDeviceId === device.id ? 'default' : 'outline'}
-								class="w-full"
-								onclick={() => {
-									connectDeviceId = device.id;
-									showDeviceSelector = false;
-									errorMessage = '';
-									// Resume the in-progress song on the newly picked device
-									if (currentTrack && !isPlaying) {
-										playSong(currentTrack.id);
-									}
-								}}
-							>
-								{device.name} ({device.type})
-								{#if device.is_active}<span class="ml-2">🎵</span>{/if}
-							</Button>
-						{/each}
-					</div>
-				</div>
-			{:else if errorMessage}
-				<div
-					class="p-4 md:p-6 rounded-lg bg-destructive/10 border border-destructive space-y-2"
-				>
-					<p class="text-destructive text-base">{errorMessage}</p>
-				</div>
-			{:else if !currentTrack}
-				<div class="p-8 rounded-lg bg-card/50 space-y-4">
-					<p class="text-lg text-muted-foreground">Klar til å spille!</p>
-					<Button
-						size="lg"
-						onclick={getNextSong}
-						disabled={loading || requiresReauth || sdkConnecting}
-						class="bg-linear-to-r text-lg text-white from-purple-600 via-pink-500 to-orange-400 hover:shadow-xl transition-all hover:scale-105 active:scale-95 border-0 font-bold"
-					>
-						{loading ? 'LASTER...' : 'START FØRSTE SANG'}
-					</Button>
-				</div>
-			{/if}
-		</div>
-
-		<!-- Current Track -->
-		{#if currentTrack}
-			<div class="space-y-4">
-				<!-- Hitster-style Card with Flip Effect -->
-				<div class="perspective-card mt-4">
-					<div class="card-container" class:flipped={isRevealed}>
-						<!-- Back of Card (Hidden Song) -->
-						<div
-							class="card card-back bg-linear-to-br from-purple-600 via-pink-500 to-orange-400"
-						>
-							<div
-								class="flex flex-col items-center justify-center h-full text-white space-y-6"
-							>
-								<div class="text-8xl md:text-9xl animate-pulse">🎵</div>
-							</div>
+					<div class="face back">
+						<div class={['vinyl', isPlaying && 'spinning']}>
+							<div class="vinyl-label" style:background={VINYL_LABEL}></div>
 						</div>
-
-						<!-- Front of Card (Revealed Song) -->
-						<div class="card card-front bg-white dark:bg-card">
-							<div
-								class="flex flex-col items-center justify-center h-full space-y-4 p-6"
-							>
-								{#if currentTrack.albumArt}
-									<img
-										src={currentTrack.albumArt}
-										alt="Album art"
-										class="w-40 h-40 md:w-48 md:h-48 rounded-lg shadow-2xl"
-									/>
-								{/if}
-								<div class="space-y-2 text-center">
-									<h2 class="text-2xl md:text-3xl font-bold">
-										{currentTrack.name}
-									</h2>
-									<p class="text-lg md:text-xl text-muted-foreground">
-										{currentTrack.artists.join(', ')}
-									</p>
-									<div class="pt-4">
-										<div
-											class="inline-block bg-linear-to-r from-purple-600 via-pink-500 to-orange-400 text-white px-8 py-3 rounded-full shadow-lg"
-										>
-											<p
-												class="text-5xl md:text-6xl font-black"
-												style="font-family: 'Righteous', cursive;"
-											>
-												{aiYear ?? currentTrack.releaseYear}
-											</p>
-										</div>
-										{#if aiYear !== null && aiYear !== currentTrack.releaseYear}
-											<p class="pt-2 text-sm text-muted-foreground">
-												Spotify: <span class="line-through">{currentTrack.releaseYear}</span>
-											</p>
-										{/if}
-									</div>
-								</div>
-							</div>
-						</div>
+						<div class="sheen"></div>
 					</div>
-				</div>
-
-				<!-- Controls -->
-				<div class="flex flex-col items-center">
-					{#if mode === 'sdk' && (player.needsGesture || needsResume)}
-						<!-- iOS dropped/blocked audio after suspend — a gesture re-starts it -->
-						<Button
-							size="lg"
-							onclick={tapToPlay}
-							class="bg-linear-to-r text-white from-purple-600 via-pink-500 to-orange-400 font-bold mt-6 px-8 py-6 text-lg animate-pulse"
-						>
-							▶️ TRYKK FOR Å SPILLE
-						</Button>
-					{/if}
-
-					<!-- Play/Pause Control -->
-					<Button
-						size="lg"
-						onclick={togglePlayback}
-						variant="outline"
-						class="text-2xl w-16 h-16 rounded-full mt-6 mb-6"
-					>
-						{isPlaying ? '⏸️' : '▶️'}
-					</Button>
-
-					<div class="flex gap-3">
-						{#if !isRevealed}
-							<Button
-								size="lg"
-								onclick={revealSong}
-								class="bg-linear-to-r text-white from-purple-600 via-pink-500 to-orange-400 hover:shadow-xl transition-all hover:scale-105 active:scale-95 border-0 font-bold text-lg md:text-xl px-10 py-6"
-							>
-								VIS SANG
-							</Button>
+					<div class="face front">
+						{#if currentTrack?.albumArt}
+							<img
+								src={currentTrack.albumArt}
+								alt={isRevealed ? `Cover: ${currentTrack.album ?? ''}` : ''}
+								decoding="async"
+							/>
 						{:else}
-							<Button
-								size="lg"
-								onclick={getNextSong}
-								disabled={loading || requiresReauth}
-								class="bg-linear-to-r from-purple-600 via-pink-500 to-orange-400 hover:shadow-xl transition-all hover:scale-105 active:scale-95 border-0 font-bold text-lg md:text-xl px-10 py-6"
-							>
-								{loading ? 'LASTER...' : 'NESTE SANG'}
-							</Button>
+							<div class="grid size-full place-items-center bg-(--era)/30">
+								<Disc3 class="size-12 opacity-50" aria-hidden="true" />
+							</div>
 						{/if}
+					</div>
+				</div>
+				{#if showTapToPlay}
+					<button class="tap-to-play" onclick={tapToPlay}>
+						<span class="tap-disc">
+							<Play class="size-8 translate-x-0.5" fill="currentColor" />
+						</span>
+						Trykk for å spille
+					</button>
+				{/if}
+			</div>
+
+			<div class="w-full text-center" aria-live="polite">
+				{#if currentTrack && isRevealed}
+					<h1 class="truncate text-[22px] font-bold">{currentTrack.name}</h1>
+					<p class="truncate text-[17px] text-muted">
+						{currentTrack.artists.join(', ')}
+					</p>
+				{:else if currentTrack}
+					<h1 class="text-[22px] font-bold">Hvilket år?</h1>
+					<p class="text-[17px] text-muted">
+						Alle gjetter, så snur dere kortet.
+					</p>
+				{:else}
+					<h1 class="text-[22px] font-bold">Klar til å spille</h1>
+					<p class="text-[17px] text-muted">
+						{mode === 'sdk'
+							? 'Lyden kommer fra denne enheten. Skru opp!'
+							: 'Lyden spilles på Spotify-enheten du velger.'}
+					</p>
+				{/if}
+			</div>
+
+			{#if currentTrack}
+				<div class="w-full">
+					{#key isRevealed}
+						<p
+							class={['year', isRevealed && 'revealed']}
+							style:color={isRevealed ? era : undefined}
+						>
+							{revealedYear ?? '????'}
+						</p>
+					{/key}
+
+					<div class="timeline">
+						<div class="timeline-track" style:background={SPECTRUM}></div>
+						<div
+							class={['marker', !isRevealed && isPlaying && 'searching']}
+							style:left="{revealedYear !== null
+								? timelinePosition(revealedYear) * 100
+								: 50}%"
+						></div>
+					</div>
+					<div
+						class="mt-1.5 grid grid-cols-8 text-center text-[11px] font-semibold text-faint tabular-nums"
+						aria-hidden="true"
+					>
+						{#each DECADES as decade (decade.start)}
+							<span>{String(decade.start).slice(2)}</span>
+						{/each}
 					</div>
 
 					{#if isRevealed}
-						<div class="mt-4 flex flex-col items-center gap-2 text-center max-w-sm">
+						<div class="mt-3 flex min-h-10 flex-col items-center text-center">
 							{#if aiCheck.status === 'done'}
-								<p class="text-sm">
+								<p class="text-[15px] font-semibold">
 									{#if aiCheck.year === currentTrack.releaseYear}
-										✅ AI bekrefter {aiCheck.year}
+										AI bekrefter {aiCheck.year}
 									{:else}
-										🤖 AI: opprinnelig {aiCheck.year}
-									{/if}
-									{#if aiCheck.confidence !== 'high'}
-										<span class="text-muted-foreground">
-											({aiCheck.confidence === 'medium' ? 'ganske sikker' : 'usikker'})
-										</span>
+										AI: opprinnelig {aiCheck.year}, ikke {currentTrack.releaseYear}
 									{/if}
 								</p>
-								{#if aiCheck.note}
-									<p class="text-xs text-muted-foreground">{aiCheck.note}</p>
-								{/if}
+								<p class="mt-0.5 line-clamp-2 text-[13px] text-muted">
+									{#if aiCheck.confidence !== 'high'}
+										{aiCheck.confidence === 'medium'
+											? 'Ganske sikker.'
+											: 'Usikker.'}
+									{/if}
+									{aiCheck.note}
+								</p>
 							{:else}
-								<Button
-									variant="outline"
-									size="sm"
+								<button
+									class="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-[15px] font-medium text-muted active:bg-white/10"
 									onclick={checkYearWithAi}
 									disabled={aiCheck.status === 'loading'}
 								>
-									{aiCheck.status === 'loading' ? '🤖 Sjekker...' : '🤖 Sjekk år med AI'}
-								</Button>
+									<Sparkles
+										class="size-4 {aiCheck.status === 'loading'
+											? 'animate-pulse'
+											: ''}"
+										aria-hidden="true"
+									/>
+									{aiCheck.status === 'loading'
+										? 'Sjekker året …'
+										: 'Stemmer året? Sjekk med AI'}
+								</button>
 								{#if aiCheck.status === 'error'}
-									<p class="text-xs text-destructive">{aiCheck.message}</p>
+									<p class="text-[13px] text-danger">{aiCheck.message}</p>
 								{/if}
 							{/if}
 						</div>
 					{/if}
 				</div>
+			{/if}
+		</div>
+	</main>
 
-				<!-- Mobile-only bottom buttons -->
-				<div
-					class="sm:hidden flex flex-col items-center gap-2 pt-4 border-t border-border/50"
+	<footer
+		class="relative z-10 mx-auto w-full max-w-lg px-5 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+	>
+		{#if requiresReauth}
+			<div class="banner">
+				<p class="flex-1">
+					<strong>Spotify-økten er utløpt.</strong> Logg inn igjen for å fortsette.
+				</p>
+				<Button
+					size="md"
+					onclick={() => (location.href = '/auth/login/spotify')}
 				>
-					{#if songsPlayed > 0}
-						<span class="text-sm text-muted-foreground"
-							>{songsPlayed} {songsPlayed === 1 ? 'sang' : 'sanger'} spilt</span
-						>
+					Logg inn
+				</Button>
+			</div>
+		{:else if rateLimited}
+			<div class="banner">
+				<p class="flex-1">Spotify har mye å gjøre akkurat nå. Vent litt.</p>
+				<Button
+					size="md"
+					variant="secondary"
+					onclick={() => {
+						rateLimited = false;
+						getNextSong();
+					}}
+				>
+					Prøv igjen
+				</Button>
+			</div>
+		{:else if errorMessage}
+			<div class="banner text-danger" role="alert">
+				<p class="flex-1">{errorMessage}</p>
+			</div>
+		{:else if slow}
+			<p class="mb-3 text-center text-[13px] text-muted" role="status">
+				Tregt nett – venter fortsatt på Spotify …
+			</p>
+		{/if}
+
+		{#if !currentTrack}
+			<Button
+				class="w-full"
+				onclick={getNextSong}
+				loading={loading || sdkConnecting}
+				disabled={requiresReauth}
+			>
+				{sdkConnecting
+					? 'Kobler til Spotify …'
+					: loading
+						? 'Henter sang …'
+						: 'Spill første sang'}
+			</Button>
+		{:else}
+			<div class="flex items-center gap-3">
+				<Button
+					variant="secondary"
+					size="icon"
+					aria-label={isPlaying ? 'Pause' : 'Spill av'}
+					loading={toggling}
+					onclick={onTogglePress}
+				>
+					{#if !toggling}
+						{#if isPlaying}
+							<Pause class="size-6" fill="currentColor" />
+						{:else}
+							<Play class="size-6 translate-x-0.5" fill="currentColor" />
+						{/if}
 					{/if}
-					<div class="flex gap-2">
-						<Button
-							variant={clearPending ? 'destructive' : 'outline'}
-							size="sm"
-							onclick={clearHistory}
-							onblur={() => {
-								clearPending = false;
-							}}
-						>
-							{clearSuccess
-								? 'Slettet!'
-								: clearPending
-									? 'Bekreft?'
-									: 'TØM HISTORIKK'}
-						</Button>
-						<Button variant="outline" size="sm" onclick={endGame}
-							>AVSLUTT SPILL</Button
-						>
-					</div>
-				</div>
+				</Button>
+				{#if !isRevealed}
+					<Button class="flex-1" {loading} onclick={revealSong}>
+						{loading ? 'Henter sang …' : 'Vis svar'}
+					</Button>
+				{:else}
+					<Button
+						class="flex-1"
+						onclick={getNextSong}
+						{loading}
+						disabled={requiresReauth}
+					>
+						Neste sang
+					</Button>
+				{/if}
 			</div>
 		{/if}
-	</div>
+	</footer>
 </div>
 
+<Sheet bind:open={menuOpen} title="Spill">
+	<div class="group-list">
+		{#if mode === 'connect'}
+			<button
+				class="group-row w-full text-left active:bg-white/5"
+				onclick={() => {
+					menuOpen = false;
+					showDeviceSelector = true;
+				}}
+			>
+				<span class="menu-icon"><Speaker class="size-5" /></span>
+				<span class="group-row-main text-[17px]">Bytt avspiller</span>
+			</button>
+		{/if}
+		<button
+			class="group-row w-full text-left active:bg-white/5"
+			onclick={clearHistory}
+			onblur={() => {
+				clearPending = false;
+			}}
+		>
+			<span class="menu-icon">
+				{#if clearSuccess}<Check class="size-5" />{:else}<RotateCcw
+						class="size-5"
+					/>{/if}
+			</span>
+			<span class="group-row-main">
+				<span class="min-w-0">
+					<span
+						class={['block text-[17px]', clearPending && 'text-danger']}
+						aria-live="polite"
+					>
+						{clearSuccess
+							? 'Historikken er tømt'
+							: clearPending
+								? 'Trykk igjen for å tømme'
+								: 'Tøm spillhistorikk'}
+					</span>
+					<span class="block text-[13px] text-muted">
+						Sanger fra de siste 7 dagene kan dukke opp igjen.
+					</span>
+				</span>
+			</span>
+		</button>
+		<button
+			class="group-row w-full text-left active:bg-white/5"
+			onclick={() => location.reload()}
+		>
+			<span class="menu-icon"><RefreshCw class="size-5" /></span>
+			<span class="group-row-main text-[17px]">Last inn på nytt</span>
+		</button>
+	</div>
+	<div class="group-list mt-4">
+		<button
+			class="group-row w-full text-left text-danger active:bg-white/5"
+			onclick={endGame}
+		>
+			<span class="menu-icon" style:background="rgb(255 90 110 / 0.15)">
+				<Square class="size-5" />
+			</span>
+			<span class="group-row-main text-[17px]">Avslutt spill</span>
+		</button>
+	</div>
+</Sheet>
+
+<Sheet bind:open={showDeviceSelector} title="Velg avspiller">
+	<p class="mb-4 px-1 text-[15px] text-muted">
+		Avspilling i nettleseren er ikke tilgjengelig her. Velg hvor musikken skal
+		spilles.
+	</p>
+	{#if availableDevices.length > 0}
+		<div class="group-list">
+			{#each availableDevices as device (device.id)}
+				{@const Icon = deviceIcons[device.type.toLowerCase()] ?? Speaker}
+				<button
+					class="group-row w-full text-left active:bg-white/5"
+					onclick={() => pickDevice(device.id)}
+				>
+					<span class="menu-icon"><Icon class="size-5" /></span>
+					<span class="group-row-main">
+						<span class="min-w-0 flex-1">
+							<span class="block truncate text-[17px]">{device.name}</span>
+							<span class="block text-[13px] text-muted">
+								{device.type}{device.is_active ? ', spiller nå' : ''}
+							</span>
+						</span>
+						{#if activeDeviceId === device.id}
+							<Check class="size-5" aria-label="Valgt" />
+						{/if}
+					</span>
+				</button>
+			{/each}
+		</div>
+	{:else}
+		<p class="rounded-2xl bg-white/5 p-4 text-[15px] text-muted">
+			Fant ingen Spotify-enheter. Åpne Spotify på telefonen, PC-en eller
+			høyttaleren, og oppdater listen.
+		</p>
+	{/if}
+	<Button
+		variant="secondary"
+		class="mt-4 w-full"
+		loading={refreshingDevices}
+		onclick={refreshDevices}
+	>
+		{#if !refreshingDevices}<RefreshCw class="size-5" aria-hidden="true" />{/if}
+		Oppdater listen
+	</Button>
+</Sheet>
+
 <style>
-	.perspective-card {
-		perspective: 1000px;
-		width: 100%;
-		max-width: 480px;
-		margin: 0 auto;
+	.era-glow {
+		position: absolute;
+		inset: -30% -40% auto;
+		height: 95%;
+		background: radial-gradient(
+			closest-side,
+			color-mix(in oklab, var(--era) 60%, transparent),
+			transparent
+		);
+		opacity: 0.3;
+		transition: opacity 900ms ease;
+		pointer-events: none;
 	}
-
-	.card-container {
-		position: relative;
-		width: 100%;
-		aspect-ratio: 3 / 4;
-		transition: transform 0.8s;
-		transform-style: preserve-3d;
-	}
-
-	.card-container.flipped {
-		transform: rotateY(180deg);
+	.era-glow.on {
+		opacity: 0.85;
 	}
 
 	.card {
+		position: relative;
+		width: min(100%, 36dvh, 360px);
+		aspect-ratio: 1;
+		flex: none;
+		perspective: 1200px;
+	}
+	.card-inner {
 		position: absolute;
+		inset: 0;
+		transform-style: preserve-3d;
+		transition: transform 750ms cubic-bezier(0.3, 1.25, 0.5, 1);
+	}
+	.card-inner.flipped {
+		transform: rotateY(180deg);
+	}
+	.face {
+		position: absolute;
+		inset: 0;
+		overflow: hidden;
+		border-radius: 1.25rem;
+		background: var(--color-surface);
+		box-shadow: 0 24px 60px rgb(0 0 0 / 0.45);
+		backface-visibility: hidden;
+		-webkit-backface-visibility: hidden;
+	}
+	.back {
+		display: grid;
+		place-items: center;
+	}
+	.front {
+		transform: rotateY(180deg);
+	}
+	.front img {
 		width: 100%;
 		height: 100%;
-		backface-visibility: hidden;
+		object-fit: cover;
+	}
+
+	.vinyl {
+		position: relative;
+		width: 86%;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: repeating-radial-gradient(
+			circle,
+			#0e0b17 0 1.5px,
+			#1d1830 1.5px 3px
+		);
+		box-shadow:
+			inset 0 0 0 2px rgb(255 255 255 / 0.04),
+			0 10px 30px rgb(0 0 0 / 0.5);
+		animation: spin 2.4s linear infinite paused;
+	}
+	.vinyl.spinning {
+		animation-play-state: running;
+	}
+	.vinyl-label {
+		position: absolute;
+		inset: 33%;
+		border-radius: 50%;
+	}
+	.vinyl-label::after {
+		content: '';
+		position: absolute;
+		inset: 44%;
+		border-radius: 50%;
+		background: var(--color-night);
+	}
+	/* Static highlight over the spinning record: makes rotation readable. */
+	.sheen {
+		position: absolute;
+		inset: 7%;
+		border-radius: 50%;
+		background: conic-gradient(
+			from 20deg,
+			transparent 0 6%,
+			rgb(255 255 255 / 0.08) 11%,
+			transparent 17% 50%,
+			rgb(255 255 255 / 0.06) 61%,
+			transparent 67%
+		);
+		pointer-events: none;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	.tap-to-play {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 0.875rem;
+		border-radius: 1.25rem;
+		background: rgb(22 16 41 / 0.6);
+		backdrop-filter: blur(8px);
+		-webkit-backdrop-filter: blur(8px);
+		font-size: 17px;
+		font-weight: 600;
+	}
+	.tap-disc {
+		display: grid;
+		width: 4.5rem;
+		height: 4.5rem;
+		place-items: center;
+		border-radius: 50%;
+		background: var(--color-ink);
+		color: var(--color-night);
+		animation: breathe 1.6s ease-in-out infinite;
+	}
+	@keyframes breathe {
+		50% {
+			transform: scale(1.08);
+		}
+	}
+
+	.year {
+		font-family: var(--font-display);
+		font-size: clamp(56px, min(24vw, 12dvh), 104px);
+		font-weight: 900;
+		line-height: 0.95;
+		letter-spacing: -0.035em;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
+		color: rgb(255 255 255 / 0.12);
+	}
+	.year.revealed {
+		text-shadow: 0 0 48px color-mix(in oklab, currentColor 45%, transparent);
+		animation: slam 650ms cubic-bezier(0.2, 1.5, 0.4, 1) both;
+	}
+	@keyframes slam {
+		from {
+			transform: scale(1.9);
+			opacity: 0;
+			filter: blur(10px);
+		}
+	}
+
+	.timeline {
+		position: relative;
+		height: 24px;
+		margin-top: 0.75rem;
+	}
+	.timeline-track {
+		position: absolute;
+		inset: 50% 0 auto;
+		height: 6px;
+		translate: 0 -50%;
+		border-radius: 3px;
+	}
+	.marker {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 4px;
+		translate: -50% 0;
+		border-radius: 2px;
+		background: var(--color-ink);
+		box-shadow:
+			0 0 0 3px var(--color-night),
+			0 0 18px rgb(255 255 255 / 0.6);
+		transition: left 1s var(--ease-ios);
+	}
+	/* Before the reveal the needle "tunes" back and forth while music plays. */
+	.marker.searching {
+		animation: tune 2.6s ease-in-out infinite alternate;
+	}
+	@keyframes tune {
+		from {
+			left: 6%;
+		}
+		to {
+			left: 94%;
+		}
+	}
+
+	.banner {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		margin-bottom: 0.75rem;
+		padding: 0.75rem 0.75rem 0.75rem 1rem;
 		border-radius: 1rem;
-		box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-		overflow: hidden;
+		background: var(--color-surface);
+		font-size: 15px;
+		line-height: 1.35;
 	}
 
-	.card-back {
-		transform: rotateY(0deg);
-	}
-
-	.card-front {
-		transform: rotateY(180deg);
-		border: 2px solid rgba(168, 85, 247, 0.3);
+	.menu-icon {
+		display: grid;
+		width: 2.25rem;
+		height: 2.25rem;
+		flex: none;
+		place-items: center;
+		border-radius: 10px;
+		background: rgb(255 255 255 / 0.1);
 	}
 </style>

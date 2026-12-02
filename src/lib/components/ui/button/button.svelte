@@ -1,56 +1,60 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
+	import { LoaderCircle } from 'lucide-svelte';
 	import { cn } from '$lib/utils';
 
 	type Props = HTMLButtonAttributes & {
-		variant?:
-			| 'default'
-			| 'destructive'
-			| 'outline'
-			| 'secondary'
-			| 'ghost'
-			| 'link';
-		size?: 'default' | 'sm' | 'lg' | 'icon';
+		variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+		size?: 'lg' | 'md' | 'icon';
+		/** Link instead of button (keeps SvelteKit preloading). */
+		href?: string;
+		/** Shows a spinner and blocks taps while true. */
+		loading?: boolean;
 		children?: Snippet;
 	};
 
 	const {
 		class: className,
-		variant = 'default',
-		size = 'default',
+		variant = 'primary',
+		size = 'lg',
+		href,
+		loading = false,
+		disabled,
 		children,
 		...restProps
 	}: Props = $props();
 
 	const variants = {
-		variant: {
-			default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-			destructive:
-				'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-			outline:
-				'border border-input bg-background hover:bg-accent hover:text-accent-foreground',
-			secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
-			ghost: 'hover:bg-accent hover:text-accent-foreground',
-			link: 'text-primary underline-offset-4 hover:underline'
-		},
-		size: {
-			default: 'h-10 px-4 py-2',
-			sm: 'h-9 rounded-md px-3',
-			lg: 'h-11 rounded-md px-8',
-			icon: 'h-10 w-10'
-		}
+		primary: 'bg-ink text-night',
+		secondary: 'bg-white/10 text-ink',
+		ghost: 'text-ink',
+		danger: 'bg-danger/15 text-danger'
 	};
+	const sizes = {
+		lg: 'h-14 px-6 text-[17px] rounded-[14px]',
+		md: 'h-11 px-4 text-[15px] rounded-xl',
+		icon: 'size-14 rounded-full'
+	};
+
+	const classes = $derived(
+		cn(
+			'relative inline-flex items-center justify-center gap-2 font-semibold transition-[transform,opacity] duration-150 active:scale-[0.97] active:opacity-80 disabled:opacity-40 disabled:active:scale-100',
+			variants[variant],
+			sizes[size],
+			loading && 'pointer-events-none',
+			className
+		)
+	);
 </script>
 
-<button
-	class={cn(
-		'inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
-		variants.variant[variant],
-		variants.size[size],
-		className
-	)}
-	{...restProps}
->
-	{@render children?.()}
-</button>
+{#if href}
+	<a {href} class={classes}>{@render children?.()}</a>
+{:else}
+	<button class={classes} {disabled} aria-busy={loading} {...restProps}>
+		{#if loading}
+			<LoaderCircle class="size-5 animate-spin" aria-hidden="true" />
+		{/if}
+		{@render children?.()}
+	</button>
+{/if}
