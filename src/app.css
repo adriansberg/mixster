@@ -1,130 +1,203 @@
 @import 'tailwindcss';
 
-@custom-variant dark (&:where(.dark, .dark *));
-
+/* Night-stage palette. Dark-only on purpose: the phone is the "stage" at a
+   party, usually in a dim room. Decade colours live in $lib/decades.ts. */
 @theme {
-	--color-background: oklch(100% 0 0);
-	--color-foreground: oklch(25.45% 0.015 286.38);
-	--color-card: oklch(100% 0 0);
-	--color-card-foreground: oklch(25.45% 0.015 286.38);
-	--color-popover: oklch(100% 0 0);
-	--color-popover-foreground: oklch(25.45% 0.015 286.38);
-	--color-primary: oklch(54.05% 0.193 265.75);
-	--color-primary-foreground: oklch(100% 0 0);
-	--color-secondary: oklch(96.48% 0 0);
-	--color-secondary-foreground: oklch(25.45% 0.015 286.38);
-	--color-muted: oklch(96.48% 0 0);
-	--color-muted-foreground: oklch(62.63% 0.015 286.38);
-	--color-accent: oklch(96.48% 0 0);
-	--color-accent-foreground: oklch(25.45% 0.015 286.38);
-	--color-destructive: oklch(60.04% 0.218 29.23);
-	--color-destructive-foreground: oklch(100% 0 0);
-	--color-border: oklch(90.06% 0.006 286.38);
-	--color-input: oklch(90.06% 0.006 286.38);
-	--color-ring: oklch(54.05% 0.193 265.75);
+	--color-night: #161029;
+	--color-surface: #221a3b;
+	--color-raised: #2d2450;
+	--color-ink: #f5f2ff;
+	--color-muted: #a69dc4;
+	--color-faint: #6e6690;
+	--color-danger: #ff5a6e;
+	--color-hairline: rgb(255 255 255 / 0.08);
 
-	--radius-lg: 0.5rem;
-	--radius-md: calc(0.5rem - 2px);
-	--radius-sm: calc(0.5rem - 4px);
-}
+	/* System faces only: zero font downloads, native look. SF Rounded heavy
+	   carries the brand and the year numerals on Apple devices. */
+	--font-sans:
+		system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	--font-display:
+		ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
 
-:root {
-	@variant dark {
-		--color-background: oklch(25.45% 0.015 286.38);
-		--color-foreground: oklch(100% 0 0);
-		--color-card: oklch(25.45% 0.015 286.38);
-		--color-card-foreground: oklch(100% 0 0);
-		--color-popover: oklch(25.45% 0.015 286.38);
-		--color-popover-foreground: oklch(100% 0 0);
-		--color-primary: oklch(100% 0 0);
-		--color-primary-foreground: oklch(25.45% 0.015 286.38);
-		--color-secondary: oklch(37.17% 0.015 286.38);
-		--color-secondary-foreground: oklch(100% 0 0);
-		--color-muted: oklch(37.17% 0.015 286.38);
-		--color-muted-foreground: oklch(74.71% 0.012 286.32);
-		--color-accent: oklch(37.17% 0.015 286.38);
-		--color-accent-foreground: oklch(100% 0 0);
-		--color-destructive: oklch(46.04% 0.171 25.66);
-		--color-destructive-foreground: oklch(100% 0 0);
-		--color-border: oklch(37.17% 0.015 286.38);
-		--color-input: oklch(37.17% 0.015 286.38);
-		--color-ring: oklch(74.71% 0.012 286.32);
-	}
+	--ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @layer base {
-	* {
-		border-color: var(--color-border);
-	}
-	/* Paint behind the safe-area insets (notch / home indicator) so the
-	   standalone PWA shows the app's dark backdrop, not white bars. */
 	html {
-		background-color: #0a0a12;
+		color-scheme: dark;
+		background-color: var(--color-night);
+		-webkit-tap-highlight-color: transparent;
+		-webkit-text-size-adjust: 100%;
+		/* No rubber-band / pull-to-refresh: feels like an app, not a page. */
+		overscroll-behavior: none;
 	}
 	body {
-		background-color: var(--color-background);
-		color: var(--color-foreground);
+		min-height: 100dvh;
+		background-color: var(--color-night);
+		color: var(--color-ink);
+		font-family: var(--font-sans);
+		-webkit-font-smoothing: antialiased;
+	}
+	button,
+	a,
+	label,
+	summary {
+		touch-action: manipulation;
+		-webkit-user-select: none;
+		user-select: none;
+		-webkit-touch-callout: none;
+	}
+	:focus-visible {
+		outline: 2px solid var(--color-ink);
+		outline-offset: 2px;
+	}
+	html:has(dialog[open]) {
+		overflow: hidden;
 	}
 }
 
-/* Custom animations from splash screen */
-@keyframes float {
-	0%,
-	100% {
-		transform: translateY(0);
-		opacity: 0.2;
+@layer components {
+	/* iOS-style inset grouped list. Separators start after the leading tile. */
+	.group-list {
+		overflow: hidden;
+		border-radius: 1rem;
+		background-color: var(--color-surface);
 	}
-	50% {
-		transform: translateY(-30px);
-		opacity: 0.5;
+	.group-row {
+		display: flex;
+		min-height: 3.5rem;
+		align-items: center;
+		gap: 0.875rem;
+		padding-left: 1rem;
+	}
+	.group-row-main {
+		display: flex;
+		min-width: 0;
+		flex: 1;
+		align-self: stretch;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.625rem 1rem 0.625rem 0;
+	}
+	.group-row + .group-row .group-row-main {
+		box-shadow: inset 0 1px 0 var(--color-hairline);
+	}
+	.section-title {
+		margin: 0 0 0.5rem 1rem;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		color: var(--color-muted);
+	}
+	.nav-btn {
+		display: inline-flex;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		align-items: center;
+		justify-content: center;
+		gap: 0.125rem;
+		border-radius: 9999px;
+		color: var(--color-ink);
+		transition: background-color 150ms;
+	}
+	.nav-btn:active {
+		background-color: rgb(255 255 255 / 0.1);
+	}
+
+	/* iOS-style switch on a real checkbox (keeps native semantics). */
+	.switch {
+		position: relative;
+		flex: none;
+		width: 51px;
+		height: 31px;
+		appearance: none;
+		border-radius: 9999px;
+		background: rgb(120 120 128 / 0.36);
+		transition: background-color 200ms var(--ease-ios);
+		cursor: pointer;
+	}
+	.switch::before {
+		content: '';
+		position: absolute;
+		top: 2px;
+		left: 2px;
+		width: 27px;
+		height: 27px;
+		border-radius: 50%;
+		background: #fff;
+		box-shadow:
+			0 3px 8px rgb(0 0 0 / 0.15),
+			0 3px 1px rgb(0 0 0 / 0.06);
+		transition: transform 250ms var(--ease-ios);
+	}
+	.switch:checked {
+		background: var(--switch-on, var(--color-muted));
+	}
+	.switch:checked::before {
+		transform: translateX(20px);
 	}
 }
 
-@keyframes scale-x {
+@utility pt-safe {
+	padding-top: env(safe-area-inset-top);
+}
+@utility pb-safe {
+	padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Native-style push/pop page transitions (View Transitions API). The root
+   layout sets data-nav to forward/back before each client navigation. */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: 380ms;
+	animation-timing-function: var(--ease-ios);
+}
+html[data-nav='forward']::view-transition-new(root) {
+	animation-name: vt-in-from-right;
+}
+html[data-nav='forward']::view-transition-old(root) {
+	animation-name: vt-out-to-left;
+}
+html[data-nav='back']::view-transition-old(root) {
+	z-index: 1;
+	animation-name: vt-out-to-right;
+}
+html[data-nav='back']::view-transition-new(root) {
+	animation-name: vt-in-from-left;
+}
+@keyframes vt-in-from-right {
 	from {
-		transform: scaleX(0);
+		transform: translateX(100%);
 	}
+}
+@keyframes vt-out-to-left {
 	to {
-		transform: scaleX(1);
+		transform: translateX(-30%);
+		filter: brightness(0.6);
+	}
+}
+@keyframes vt-out-to-right {
+	to {
+		transform: translateX(100%);
+	}
+}
+@keyframes vt-in-from-left {
+	from {
+		transform: translateX(-30%);
+		filter: brightness(0.6);
 	}
 }
 
-@keyframes spin-sparkle {
-	0% {
-		transform: scale(1) rotate(0deg);
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-group(*),
+	::view-transition-old(*),
+	::view-transition-new(*) {
+		animation: none !important;
 	}
-	50% {
-		transform: scale(1.2) rotate(180deg);
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
 	}
-	100% {
-		transform: scale(1) rotate(360deg);
-	}
-}
-
-@keyframes spin-sparkle-reverse {
-	0% {
-		transform: scale(1) rotate(0deg);
-	}
-	50% {
-		transform: scale(1.3) rotate(-180deg);
-	}
-	100% {
-		transform: scale(1) rotate(-360deg);
-	}
-}
-
-.animate-float {
-	animation: float infinite;
-}
-
-.animate-scale-x {
-	animation: scale-x 0.6s ease-out forwards;
-}
-
-.animate-spin-sparkle {
-	animation: spin-sparkle 4s ease-in-out infinite;
-}
-
-.animate-spin-sparkle-reverse {
-	animation: spin-sparkle-reverse 5s ease-in-out infinite;
 }

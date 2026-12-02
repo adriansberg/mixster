@@ -1,10 +1,25 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
 	import { goto } from '$app/navigation';
+	import { navigating } from '$app/state';
 	import { nanoid } from 'nanoid';
 	import { onMount } from 'svelte';
+	import {
+		Check,
+		ChevronLeft,
+		ClipboardPaste,
+		Disc3,
+		ListMusic,
+		LoaderCircle,
+		LogOut,
+		Plus,
+		RotateCcw,
+		Trash2,
+		UserRound
+	} from 'lucide-svelte';
+	import { Button } from '$lib/components/ui/button';
+	import Sheet from '$lib/components/sheet.svelte';
+	import { DECADES } from '$lib/decades';
+	import { haptic } from '$lib/utils';
 	import {
 		parsePlaylistState,
 		migrateOldKeys,
@@ -31,6 +46,11 @@
 	let loadingTrackCounts = $state(true);
 	let clearPending = $state(false);
 	let clearSuccess = $state(false);
+	let clearError = $state('');
+	let accountOpen = $state(false);
+	let canPaste = $state(false);
+	let scrollY = $state(0);
+	let inputEl: HTMLInputElement | undefined = $state();
 
 	// Calculate total songs from selected playlists
 	const totalCustomSongs = $derived(
@@ -51,6 +71,21 @@
 	const totalSelectedPlaylists = $derived(
 		selectedDefaults.length + customPlaylists.filter((p) => p.enabled).length
 	);
+	const starting = $derived(navigating.to?.route.id === '/play');
+
+	const summary = $derived.by(() => {
+		if (totalSelectedPlaylists === 0) return 'Velg minst én liste for å starte';
+		const lists = `${totalSelectedPlaylists} ${totalSelectedPlaylists === 1 ? 'liste' : 'lister'} valgt`;
+		if (loadingTrackCounts) return `${lists}, teller sanger …`;
+		return totalSongs > 0 ? `${lists}, ${songs(totalSongs)}` : lists;
+	});
+
+	const tileColor = (i: number) => DECADES[i % DECADES.length].color;
+	// Default lists are all "HITSTER - X"; the section title already says so.
+	const shortName = (name: string) => name.replace(/^hitster\s*-\s*/i, '');
+	function songs(n: number) {
+		return `${n.toLocaleString('nb-NO')} ${n === 1 ? 'sang' : 'sanger'}`;
+	}
 
 	// Initialize from localStorage: migrate old keys then restore state
 	if (typeof window !== 'undefined') {
@@ -83,6 +118,8 @@
 	}
 
 	onMount(async () => {
+		canPaste = typeof navigator.clipboard?.readText === 'function';
+
 		// Check cache first
 		const cached = localStorage.getItem('mixster_default_track_counts');
 		const cacheTimestamp = localStorage.getItem(
@@ -135,6 +172,7 @@
 	});
 
 	function toggleDefault(id: string) {
+		haptic();
 		if (selectedDefaults.includes(id)) {
 			selectedDefaults = selectedDefaults.filter((x) => x !== id);
 		} else {
@@ -144,6 +182,7 @@
 	}
 
 	function toggleCustom(id: string) {
+		haptic();
 		customPlaylists = customPlaylists.map((p) =>
 			p.id === id ? { ...p, enabled: !p.enabled } : p
 		);
@@ -179,7 +218,7 @@
 
 		if (!isValidSpotifyPlaylistInput(playlistInput.trim())) {
 			uriValidationError =
-				'Ugyldig Spotify-lenke. Lim inn en spillelistelenke fra Spotify.';
+				'Det er ikke en Spotify-spilleliste. Lim inn en lenke som starter med open.spotify.com/playlist/.';
 			return;
 		}
 
@@ -209,11 +248,24 @@
 			customPlaylists = [...customPlaylists, newPlaylist];
 			savePlaylistState();
 			playlistInput = '';
+			haptic([10, 40, 10]);
 		} catch {
 			errorMessage = 'Kunne ikke legge til spilleliste';
 		} finally {
 			addingPlaylist = false;
 		}
+	}
+
+	// One tap: read a copied Spotify link and add it straight away.
+	async function pasteAndAdd() {
+		try {
+			playlistInput = (await navigator.clipboard.readText()).trim();
+		} catch {
+			inputEl?.focus();
+			return;
+		}
+		if (playlistInput) addCustomPlaylist();
+		else inputEl?.focus();
 	}
 
 	function removePlaylist(playlistId: string) {
@@ -227,18 +279,21 @@
 			return;
 		}
 		clearPending = false;
+		clearError = '';
 		try {
 			const res = await fetch('/api/spotify/history/clear', { method: 'POST' });
 			if (res.ok) {
 				clearSuccess = true;
+				haptic();
 				setTimeout(() => {
 					clearSuccess = false;
 				}, 2000);
 			} else {
-				errorMessage = 'Klarte ikke å tømme historikk';
+				clearError = 'Klarte ikke å tømme historikken. Prøv igjen.';
 			}
 		} catch {
-			errorMessage = 'Klarte ikke å tømme historikk';
+			clearError =
+				'Klarte ikke å tømme historikken. Sjekk nettet og prøv igjen.';
 		}
 	}
 
@@ -266,202 +321,322 @@
 	}
 </script>
 
-<div
-	class="min-h-screen p-4 md:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-linear-to-br from-purple-600/10 via-pink-500/10 to-orange-400/10 relative"
+<svelte:head>
+	<title>Spillelister – Mixster</title>
+</svelte:head>
+
+<svelte:window bind:scrollY />
+
+<header
+	class={[
+		'sticky top-0 z-20 pt-safe transition-[background-color,box-shadow] duration-200',
+		scrollY > 36 &&
+			'bg-night/80 shadow-[inset_0_-1px_0_var(--color-hairline)] backdrop-blur-xl'
+	]}
 >
-	<!-- Decorative background gradient -->
-	<div
-		class="absolute inset-0 bg-linear-to-br from-background/80 via-background/90 to-background pointer-events-none"
-	></div>
+	<div class="mx-auto flex h-11 max-w-lg items-center justify-between px-1.5">
+		<a href="/" class="nav-btn" aria-label="Til forsiden">
+			<ChevronLeft class="size-7" />
+		</a>
+		<span
+			class={[
+				'text-[17px] font-semibold transition-opacity duration-200',
+				scrollY > 36 ? 'opacity-100' : 'opacity-0'
+			]}
+			aria-hidden="true"
+		>
+			Spillelister
+		</span>
+		<button
+			class="nav-btn"
+			aria-label="Konto og spillhistorikk"
+			onclick={() => (accountOpen = true)}
+		>
+			{#if data.user.avatar}
+				<img
+					src={data.user.avatar}
+					alt=""
+					class="size-8 rounded-full object-cover"
+				/>
+			{:else}
+				<UserRound class="size-6" />
+			{/if}
+		</button>
+	</div>
+</header>
 
-	<div class="max-w-4xl mx-auto space-y-6 relative z-10">
-		<!-- Header -->
-		<div class="flex items-center justify-between">
-			<h1
-				class="text-3xl md:text-4xl font-bold bg-linear-to-r from-purple-600 via-pink-500 to-orange-400 bg-clip-text text-transparent"
-				style="font-family: 'Righteous', sans-serif;"
-			>
-				Spilloppsett
-			</h1>
-			<Button variant="outline" onclick={() => goto('/')}>Tilbake</Button>
-		</div>
+<main
+	class="mx-auto max-w-lg px-4 pb-[calc(10rem+env(safe-area-inset-bottom))]"
+>
+	<h1 class="mt-1 px-1 text-[34px] leading-tight font-bold tracking-tight">
+		Spillelister
+	</h1>
+	<p class="mt-1 px-1 text-[15px] text-muted">
+		Sangene trekkes tilfeldig fra listene du slår på.
+	</p>
 
-		<!-- Default Playlists -->
-		<div class="space-y-4">
-			<div
-				class="bg-card/50 backdrop-blur-sm rounded-lg p-4 md:p-6 border shadow-lg"
-			>
-				<h2 class="text-xl md:text-2xl font-semibold mb-2">
-					Standard spillelister
-				</h2>
-				<p class="text-sm text-muted-foreground mb-4">
-					Velg hvilke spillelister som skal inkluderes
-				</p>
-
-				<div
-					class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 md:gap-3"
-				>
-					{#each data.defaultPlaylists as playlist (playlist.id)}
-						<button
-							class="p-3 md:p-4 rounded-lg border transition-all hover:scale-105 active:scale-95 {selectedDefaults.includes(
-								playlist.id
-							)
-								? 'bg-linear-to-br from-purple-600 to-pink-500 text-white border-purple-400 shadow-lg'
-								: 'bg-card hover:bg-accent'}"
-							onclick={() => toggleDefault(playlist.id)}
-						>
-							<div class="font-medium text-sm md:text-base">
-								{playlist.name}
-							</div>
-						</button>
-					{/each}
-				</div>
-			</div>
-		</div>
-
-		<!-- Custom Playlists -->
-		<div class="space-y-4">
-			<div
-				class="bg-card/50 backdrop-blur-sm rounded-lg p-4 md:p-6 border shadow-lg"
-			>
-				<h2 class="text-xl md:text-2xl font-semibold mb-2">
-					Egne spillelister
-				</h2>
-				<p class="text-sm text-muted-foreground mb-4">
-					Legg til dine egne Spotify-spillelister
-				</p>
-
-				<form
-					class="space-y-2"
-					onsubmit={(e) => {
-						e.preventDefault();
-						addCustomPlaylist();
-					}}
-				>
-					<Label for="playlist-input">Spotify-spilleliste URL</Label>
-					<div class="flex flex-col sm:flex-row gap-2 mt-2">
-						<Input
-							id="playlist-input"
-							bind:value={playlistInput}
-							placeholder="https://open.spotify.com/playlist/..."
-							class="flex-1"
-						/>
-						<Button
-							type="submit"
-							disabled={addingPlaylist || !playlistInput.trim()}
-							class="w-full sm:w-auto"
-						>
-							{addingPlaylist ? 'Legger til...' : 'Legg til'}
-						</Button>
-					</div>
-					{#if errorMessage}
-						<p class="text-sm text-destructive">{errorMessage}</p>
-					{/if}
-					{#if uriValidationError}
-						<p class="text-sm text-destructive mt-1">{uriValidationError}</p>
-					{/if}
-				</form>
-
-				{#if customPlaylists.length > 0}
-					<div class="space-y-2 mt-4">
-						{#each customPlaylists as playlist (playlist.id)}
-							<div class="flex items-center gap-2">
-								<button
-									class="flex-1 p-3 md:p-4 rounded-lg border transition-all hover:scale-105 active:scale-95 text-left {playlist.enabled
-										? 'bg-linear-to-br from-purple-600 to-pink-500 text-white border-purple-400 shadow-lg'
-										: 'bg-card hover:bg-accent'}"
-									onclick={() => toggleCustom(playlist.id)}
-								>
-									<div class="flex flex-col min-w-0">
-										<span class="font-medium text-sm md:text-base truncate"
-											>{playlist.name}</span
-										>
-										<span
-											class="text-xs {playlist.enabled
-												? 'text-white/80'
-												: 'text-muted-foreground'}"
-										>
-											{playlist.trackCount}
-											{playlist.trackCount === 1 ? 'sang' : 'sanger'}
-										</span>
-									</div>
-								</button>
-								<Button
-									variant="ghost"
-									size="sm"
-									onclick={(e) => {
-										e.stopPropagation();
-										removePlaylist(playlist.id);
-									}}
-								>
-									Fjern
-								</Button>
-							</div>
-						{/each}
-					</div>
-				{:else}
-					<p class="text-sm text-muted-foreground italic mt-4">
-						Ingen egne spillelister lagt til ennå
-					</p>
-				{/if}
-			</div>
-		</div>
-
-		<!-- Spillhistorikk -->
-		<div class="space-y-4">
-			<div
-				class="bg-card/50 backdrop-blur-sm rounded-lg p-4 md:p-6 border shadow-lg"
-			>
-				<h2 class="text-xl md:text-2xl font-semibold mb-2">Spillhistorikk</h2>
-				<p class="text-sm text-muted-foreground mb-4">
-					Tøm spillehistorikken — spillelistene dine beholdes
-				</p>
-				<Button
-					variant={clearPending ? 'destructive' : 'outline'}
-					size="sm"
-					onclick={clearHistory}
-					onblur={() => {
-						clearPending = false;
-					}}
-				>
-					{clearSuccess
-						? 'Slettet!'
-						: clearPending
-							? 'Bekreft?'
-							: 'TØM HISTORIKK'}
-				</Button>
-			</div>
-		</div>
-
-		<!-- Start Button -->
-		<div class="pt-4 space-y-3">
-			{#if totalSelectedPlaylists > 0}
-				<div
-					class="text-center text-sm md:text-base text-muted-foreground bg-card/30 backdrop-blur-sm rounded-lg p-3 border"
-				>
-					<span>
-						{totalSelectedPlaylists} spilleliste{totalSelectedPlaylists === 1
-							? ''
-							: 'r'} valgt
+	<section class="mt-7" aria-labelledby="defaults-title">
+		<h2 id="defaults-title" class="section-title">Hitster-lister</h2>
+		<div class="group-list">
+			{#each data.defaultPlaylists as playlist, i (playlist.id)}
+				{@const on = selectedDefaults.includes(playlist.id)}
+				{@const count = defaultTrackCounts[playlist.spotifyUri]}
+				<label class="group-row cursor-pointer active:bg-white/5">
+					<span
+						class={[
+							'grid size-9 shrink-0 place-items-center rounded-[10px] text-night transition-opacity',
+							!on && 'opacity-35'
+						]}
+						style:background={tileColor(i)}
+					>
+						<Disc3 class="size-5" aria-hidden="true" />
 					</span>
-					{#if loadingTrackCounts}
-						<span> • Laster antall sanger... </span>
-					{:else if totalSongs > 0}
-						<span> • {totalSongs.toLocaleString()} sanger totalt</span>
-					{/if}
+					<span class="group-row-main">
+						<span class="min-w-0 flex-1">
+							<span class="block truncate text-[17px]">
+								{shortName(playlist.name)}
+							</span>
+							{#if loadingTrackCounts}
+								<span
+									class="mt-1.5 block h-3 w-16 animate-pulse rounded bg-white/10"
+								></span>
+							{:else if count}
+								<span class="block text-[13px] text-muted">{songs(count)}</span>
+							{/if}
+						</span>
+						<input
+							type="checkbox"
+							role="switch"
+							class="switch"
+							style:--switch-on={tileColor(i)}
+							checked={on}
+							onchange={() => toggleDefault(playlist.id)}
+						/>
+					</span>
+				</label>
+			{/each}
+		</div>
+	</section>
+
+	<section class="mt-8" aria-labelledby="custom-title">
+		<h2 id="custom-title" class="section-title">Dine lister</h2>
+		<div class="group-list">
+			{#each customPlaylists as playlist, i (playlist.id)}
+				{@const color = tileColor(data.defaultPlaylists.length + i)}
+				<!-- for= matters: the trash button is labelable and comes first -->
+				<label
+					for="custom-{playlist.id}"
+					class="group-row cursor-pointer active:bg-white/5"
+				>
+					<span
+						class={[
+							'grid size-9 shrink-0 place-items-center rounded-[10px] text-night transition-opacity',
+							!playlist.enabled && 'opacity-35'
+						]}
+						style:background={color}
+					>
+						<ListMusic class="size-5" aria-hidden="true" />
+					</span>
+					<span class="group-row-main">
+						<span class="min-w-0 flex-1">
+							<span class="block truncate text-[17px]">{playlist.name}</span>
+							<span class="block text-[13px] text-muted">
+								{songs(playlist.trackCount)}
+							</span>
+						</span>
+						<button
+							type="button"
+							class="nav-btn -my-2 text-muted"
+							aria-label="Fjern {playlist.name}"
+							onclick={() => removePlaylist(playlist.id)}
+						>
+							<Trash2 class="size-5" />
+						</button>
+						<input
+							id="custom-{playlist.id}"
+							type="checkbox"
+							role="switch"
+							class="switch"
+							style:--switch-on={color}
+							checked={playlist.enabled}
+							onchange={() => toggleCustom(playlist.id)}
+						/>
+					</span>
+				</label>
+			{/each}
+
+			{#if addingPlaylist}
+				<div class="group-row">
+					<span
+						class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-white/10"
+					>
+						<LoaderCircle class="size-5 animate-spin" aria-hidden="true" />
+					</span>
+					<span class="group-row-main text-[17px] text-muted">
+						Henter spillelisten …
+					</span>
 				</div>
 			{/if}
-			<Button
-				size="lg"
-				class="w-full text-xl text-white md:text-lg py-6 bg-linear-to-r from-purple-600 via-pink-500 to-orange-400 hover:shadow-xl transition-all hover:scale-105 active:scale-95 border-0 font-bold"
-				style="font-family: 'Righteous', sans-serif;"
-				disabled={selectedDefaults.length +
-					customPlaylists.filter((p) => p.enabled).length ===
-					0}
-				onclick={startGame}
+
+			<form
+				class="group-row"
+				onsubmit={(e) => {
+					e.preventDefault();
+					addCustomPlaylist();
+				}}
 			>
-				START SPILL
-			</Button>
+				<span
+					class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-white/10"
+				>
+					<Plus class="size-5" aria-hidden="true" />
+				</span>
+				<span class="group-row-main">
+					<input
+						bind:this={inputEl}
+						bind:value={playlistInput}
+						type="text"
+						inputmode="url"
+						enterkeyhint="go"
+						autocomplete="off"
+						autocapitalize="off"
+						spellcheck="false"
+						placeholder="Lim inn Spotify-lenke"
+						aria-label="Lenke til Spotify-spilleliste"
+						class="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-faint"
+					/>
+					{#if playlistInput.trim()}
+						<Button
+							type="submit"
+							size="md"
+							class="h-9 px-3.5"
+							loading={addingPlaylist}
+						>
+							Legg til
+						</Button>
+					{:else if canPaste}
+						<Button
+							type="button"
+							variant="secondary"
+							size="md"
+							class="h-9 px-3"
+							onclick={pasteAndAdd}
+						>
+							<ClipboardPaste class="size-4" aria-hidden="true" />
+							Lim inn
+						</Button>
+					{/if}
+				</span>
+			</form>
+		</div>
+		{#if uriValidationError || errorMessage}
+			<p class="mt-2 px-4 text-[13px] text-danger" role="alert">
+				{uriValidationError || errorMessage}
+			</p>
+		{:else}
+			<p class="mt-2 px-4 text-[13px] text-faint">
+				I Spotify: åpne en spilleliste, trykk Del og Kopier lenke.
+			</p>
+		{/if}
+	</section>
+</main>
+
+<footer
+	class="fixed inset-x-0 bottom-0 z-20 bg-night/80 pb-safe shadow-[inset_0_1px_0_var(--color-hairline)] backdrop-blur-xl"
+>
+	<div class="mx-auto max-w-lg px-4 pt-3 pb-3">
+		<p class="mb-2.5 text-center text-[13px] text-muted" aria-live="polite">
+			{summary}
+		</p>
+		<Button
+			class="w-full"
+			disabled={totalSelectedPlaylists === 0}
+			loading={starting}
+			onclick={startGame}
+		>
+			Start spill
+		</Button>
+	</div>
+</footer>
+
+<Sheet bind:open={accountOpen} title="Konto">
+	<div class="group-list">
+		<div class="group-row">
+			{#if data.user.avatar}
+				<img
+					src={data.user.avatar}
+					alt=""
+					class="size-9 shrink-0 rounded-full object-cover"
+				/>
+			{:else}
+				<span
+					class="grid size-9 shrink-0 place-items-center rounded-full bg-white/10"
+				>
+					<UserRound class="size-5" aria-hidden="true" />
+				</span>
+			{/if}
+			<span class="group-row-main">
+				<span class="min-w-0">
+					<span class="block truncate text-[17px]">
+						{data.user.displayName || 'Spotify-bruker'}
+					</span>
+					<span class="block text-[13px] text-muted"
+						>Logget inn med Spotify</span
+					>
+				</span>
+			</span>
 		</div>
 	</div>
-</div>
+
+	<div class="group-list mt-4">
+		<button
+			class="group-row w-full text-left active:bg-white/5"
+			onclick={clearHistory}
+			onblur={() => {
+				clearPending = false;
+			}}
+		>
+			<span
+				class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-white/10"
+			>
+				{#if clearSuccess}
+					<Check class="size-5" aria-hidden="true" />
+				{:else}
+					<RotateCcw class="size-5" aria-hidden="true" />
+				{/if}
+			</span>
+			<span class="group-row-main">
+				<span class="min-w-0">
+					<span
+						class={['block text-[17px]', clearPending && 'text-danger']}
+						aria-live="polite"
+					>
+						{clearSuccess
+							? 'Historikken er tømt'
+							: clearPending
+								? 'Trykk igjen for å tømme'
+								: 'Tøm spillhistorikk'}
+					</span>
+					<span class="block text-[13px] text-muted">
+						Sanger fra de siste 7 dagene kan dukke opp igjen.
+					</span>
+				</span>
+			</span>
+		</button>
+		<button
+			class="group-row w-full text-left text-danger active:bg-white/5"
+			type="submit"
+			form="logout-form"
+		>
+			<span
+				class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-danger/15"
+			>
+				<LogOut class="size-5" aria-hidden="true" />
+			</span>
+			<span class="group-row-main text-[17px]">Logg ut</span>
+		</button>
+	</div>
+	{#if clearError}
+		<p class="mt-2 px-4 text-[13px] text-danger" role="alert">{clearError}</p>
+	{/if}
+	<form id="logout-form" method="POST" action="/auth/logout" hidden></form>
+</Sheet>

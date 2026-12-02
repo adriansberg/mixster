@@ -11,8 +11,8 @@ export default defineConfig({
 				name: 'Mixster',
 				short_name: 'Mixster',
 				description: 'Spotify-powered party jukebox game',
-				theme_color: '#0a0a12',
-				background_color: '#0a0a12',
+				theme_color: '#161029',
+				background_color: '#161029',
 				display: 'standalone',
 				start_url: '/',
 				icons: [

@@ -23,6 +23,10 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	return {
 		defaultPlaylists,
-		isAuthenticated: true
+		isAuthenticated: true,
+		user: {
+			displayName: locals.user.displayName,
+			avatar: locals.user.avatar
+		}
 	};
 };
