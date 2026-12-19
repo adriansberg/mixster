@@ -16,7 +16,8 @@
 		Sparkles,
 		Speaker,
 		Square,
-		Tv
+		Tv,
+		X
 	} from 'lucide-svelte';
 	import { Button } from '$lib/components/ui/button';
 	import Sheet from '$lib/components/sheet.svelte';
@@ -24,6 +25,7 @@
 	import { haptic } from '$lib/utils';
 	import { parsePlaylistState, STORAGE_KEY } from '$lib/config/playlist-state';
 	import { createSpotifyPlayer } from '$lib/client/spotify-player.svelte';
+	import { DISCO_COLORS, STOP_COLOR, discoTicks } from '$lib/disco';
 
 	let currentTrack = $state<Track | null>(null);
 	let isRevealed = $state(false);
@@ -59,9 +61,21 @@
 	const aiYear = $derived(aiCheck.status === 'done' ? aiCheck.year : null);
 	const year = $derived(aiYear ?? currentTrack?.releaseYear ?? null);
 	const revealedYear = $derived(isRevealed ? year : null);
-	// The decade colour floods the screen on reveal; violet ambience before.
+
+	// Disco-ball timer: the record turns into a mirror ball that flickers,
+	// slows down and lands on red, which stops the music.
+	let disco = $state<'off' | 'spinning' | 'stopped'>('off');
+	let discoColor = $state(STOP_COLOR);
+	let discoTimeout: ReturnType<typeof setTimeout> | undefined;
+
+	// The decade colour floods the screen on reveal, the disco light while the
+	// timer runs; violet ambience otherwise.
 	const era = $derived(
-		revealedYear !== null ? decadeOf(revealedYear).color : '#6d4aff'
+		disco !== 'off'
+			? discoColor
+			: revealedYear !== null
+				? decadeOf(revealedYear).color
+				: '#6d4aff'
 	);
 
 	// Playback mode: 'sdk' = this browser tab is the Spotify device (audio plays
@@ -200,6 +214,7 @@
 	}
 
 	onDestroy(() => {
+		clearTimeout(discoTimeout);
 		// onDestroy also runs during SSR teardown — guard browser-only APIs.
 		if (!browser) return;
 		document.removeEventListener('visibilitychange', handleVisibility);
@@ -360,6 +375,7 @@
 		requiresReauth = false;
 		rateLimited = false;
 		isRevealed = false;
+		stopDisco();
 		aiCheck = { status: 'idle' };
 
 		try {
@@ -466,23 +482,57 @@
 
 	async function revealSong() {
 		isRevealed = true;
+		stopDisco();
 		haptic([12, 60, 24]);
+		await pausePlayback();
+	}
 
-		// Pause playback when revealing the song
-		if (isPlaying) {
-			try {
-				const response = await fetch('/api/spotify/player/pause', {
-					method: 'PUT'
-				});
+	// Pause quietly (reveal and the timer's red light both stop the music).
+	async function pausePlayback() {
+		if (!isPlaying) return;
+		try {
+			const response = await fetch('/api/spotify/player/pause', {
+				method: 'PUT'
+			});
 
-				// In SDK mode the player_state_changed listener owns isPlaying.
-				if (response.ok && mode === 'connect') {
-					connectIsPlaying = false;
-				}
-			} catch (error) {
-				console.error('Failed to pause on reveal:', error);
+			// In SDK mode the player_state_changed listener owns isPlaying.
+			if (response.ok && mode === 'connect') {
+				connectIsPlaying = false;
 			}
+		} catch (error) {
+			console.error('Failed to pause:', error);
 		}
+	}
+
+	function startDisco() {
+		stopDisco();
+		haptic();
+		disco = 'spinning';
+		const ticks = discoTicks();
+		const start = performance.now();
+		const step = () => {
+			const elapsed = performance.now() - start;
+			// Looked up by clock, so changes missed while the tab was throttled
+			// or hidden are skipped instead of replayed in a burst.
+			const next = ticks.findIndex((t) => t > elapsed);
+			if (next === -1) {
+				disco = 'stopped';
+				discoColor = STOP_COLOR;
+				haptic([220, 90, 220]);
+				pausePlayback();
+				return;
+			}
+			discoColor = DISCO_COLORS[next % DISCO_COLORS.length];
+			// A roulette click on each slow step (Android vibration).
+			if (ticks[next] - (ticks[next - 1] ?? 0) > 300) haptic(4);
+			discoTimeout = setTimeout(step, ticks[next] - elapsed);
+		};
+		step();
+	}
+
+	function stopDisco() {
+		clearTimeout(discoTimeout);
+		disco = 'off';
 	}
 
 	async function checkYearWithAi() {
@@ -634,8 +684,18 @@
 	<title>Spill – Mixster</title>
 </svelte:head>
 
-<div class="relative flex h-dvh flex-col overflow-hidden" style:--era={era}>
-	<div class={['era-glow', isRevealed && 'on']} aria-hidden="true"></div>
+<div
+	class="stage relative flex h-dvh flex-col overflow-hidden"
+	style:--era={era}
+>
+	<div
+		class={['era-glow', (isRevealed || disco !== 'off') && 'on']}
+		aria-hidden="true"
+	></div>
+	{#if disco !== 'off'}
+		<!-- Mirror-ball reflections sweeping the room -->
+		<div class={['specks', disco]} aria-hidden="true"></div>
+	{/if}
 
 	<header class="relative z-10 pt-safe">
 		<div class="mx-auto flex h-11 max-w-lg items-center justify-between px-1.5">
@@ -667,10 +727,17 @@
 					aria-hidden={!isRevealed}
 				>
 					<div class="face back">
-						<div class={['vinyl', isPlaying && 'spinning']}>
-							<div class="vinyl-label" style:background={VINYL_LABEL}></div>
-						</div>
-						<div class="sheen"></div>
+						{#if disco === 'off'}
+							<div class={['vinyl', isPlaying && 'spinning']}>
+								<div class="vinyl-label" style:background={VINYL_LABEL}></div>
+							</div>
+							<div class="sheen"></div>
+						{:else}
+							<div
+								class={['ball', 'big', disco]}
+								style:--light={discoColor}
+							></div>
+						{/if}
 					</div>
 					<div class="face front">
 						{#if currentTrack?.albumArt}
@@ -702,10 +769,17 @@
 					<p class="truncate text-[17px] text-muted">
 						{currentTrack.artists.join(', ')}
 					</p>
+				{:else if currentTrack && disco === 'stopped'}
+					<h1 class="text-[22px] font-bold" style:color={STOP_COLOR}>
+						Tiden er ute!
+					</h1>
+					<p class="text-[17px] text-muted">Musikken er stoppet. Snu kortet!</p>
 				{:else if currentTrack}
 					<h1 class="text-[22px] font-bold">Hvilket år?</h1>
 					<p class="text-[17px] text-muted">
-						Alle gjetter, så snur dere kortet.
+						{disco === 'spinning'
+							? 'Gjett før lyset blir rødt.'
+							: 'Alle gjetter, så snur dere kortet.'}
 					</p>
 				{:else}
 					<h1 class="text-[22px] font-bold">Klar til å spille</h1>
@@ -864,6 +938,19 @@
 					<Button class="flex-1" {loading} onclick={revealSong}>
 						{loading ? 'Henter sang …' : 'Vis svar'}
 					</Button>
+					<Button
+						variant="secondary"
+						size="icon"
+						aria-label={disco === 'spinning' ? 'Stopp tiden' : 'Start tiden'}
+						disabled={loading}
+						onclick={() => (disco === 'spinning' ? stopDisco() : startDisco())}
+					>
+						{#if disco === 'spinning'}
+							<X class="size-6" />
+						{:else}
+							<span class="ball mini" aria-hidden="true"></span>
+						{/if}
+					</Button>
 				{:else}
 					<Button
 						class="flex-1"
@@ -990,6 +1077,10 @@
 </Sheet>
 
 <style>
+	.stage {
+		transition: --era 350ms linear;
+	}
+
 	.era-glow {
 		position: absolute;
 		inset: -30% -40% auto;
@@ -1094,6 +1185,143 @@
 	@keyframes spin {
 		to {
 			transform: rotate(360deg);
+		}
+	}
+
+	/* Disco ball: mirror tiles tinted by --light. The vertical seams slide
+	   under fixed shading, which reads as a spinning sphere. */
+	.ball {
+		--tile: 16px;
+		position: relative;
+		flex: none;
+		aspect-ratio: 1;
+		overflow: hidden;
+		border-radius: 50%;
+		background-color: var(--light, #b9b2d6);
+	}
+	.ball::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background-image:
+			linear-gradient(90deg, rgb(10 6 25 / 0.45) 1.5px, transparent 0),
+			linear-gradient(rgb(10 6 25 / 0.45) 1.5px, transparent 0),
+			conic-gradient(
+				rgb(255 255 255 / 0.2) 25%,
+				transparent 0 50%,
+				rgb(255 255 255 / 0.2) 0 75%,
+				transparent 0
+			);
+		background-size:
+			var(--tile) var(--tile),
+			var(--tile) var(--tile),
+			calc(2 * var(--tile)) calc(2 * var(--tile));
+	}
+	.ball::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: 50%;
+		background:
+			radial-gradient(
+				circle at 34% 28%,
+				rgb(255 255 255 / 0.9) 0 2%,
+				rgb(255 255 255 / 0.3) 9%,
+				transparent 26%
+			),
+			radial-gradient(
+				circle at 50% 42%,
+				transparent 40%,
+				rgb(10 6 25 / 0.75) 78%
+			);
+	}
+	.ball.mini {
+		--tile: 5px;
+		width: 1.75rem;
+	}
+	.ball.big {
+		width: 78%;
+		box-shadow:
+			0 0 70px color-mix(in oklab, var(--era) 65%, transparent),
+			0 10px 30px rgb(0 0 0 / 0.5);
+		animation: pop 500ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+	}
+	.ball.big::before {
+		animation: turn 1.6s linear infinite;
+	}
+	.ball.big.stopped {
+		animation:
+			pop 500ms cubic-bezier(0.2, 1.4, 0.4, 1) both,
+			alarm 600ms ease-in-out 3;
+	}
+	.ball.big.stopped::before {
+		animation-play-state: paused;
+	}
+	@keyframes turn {
+		to {
+			background-position:
+				calc(2 * var(--tile)) 0,
+				0 0,
+				calc(2 * var(--tile)) 0;
+		}
+	}
+	@keyframes pop {
+		from {
+			transform: scale(0.4);
+			opacity: 0;
+		}
+	}
+	@keyframes alarm {
+		50% {
+			transform: scale(1.06);
+			filter: brightness(1.3);
+		}
+	}
+
+	/* Reflections sliding along the walls, as off a real mirror ball. One
+	   160px-wide tile repeated; the layer slides one tile and loops. */
+	.specks {
+		--speck: color-mix(in oklab, var(--era) 45%, white);
+		position: absolute;
+		inset: 0 0 0 -160px;
+		background:
+			radial-gradient(circle, var(--speck) 0 2px, transparent 3px) 0 0 / 160px
+				90px,
+			radial-gradient(circle, var(--speck) 0 1.5px, transparent 2.5px) 50px
+				30px / 160px 70px,
+			radial-gradient(circle, var(--speck) 0 2.5px, transparent 3.5px) 95px
+				55px / 160px 130px,
+			radial-gradient(circle, var(--speck) 0 1.5px, transparent 2.5px) 130px
+				10px / 160px 110px;
+		opacity: 0.55;
+		pointer-events: none;
+		transition: opacity 1.5s ease;
+		animation:
+			slide 4s linear infinite,
+			burst 700ms cubic-bezier(0.2, 1, 0.4, 1) both;
+	}
+	.specks.stopped {
+		opacity: 0;
+		animation-play-state: paused;
+	}
+	@keyframes slide {
+		to {
+			translate: 160px 0;
+		}
+	}
+	@keyframes burst {
+		from {
+			scale: 0.4;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.ball.big {
+			transition: background-color 500ms;
+		}
+		.ball.big::before,
+		.specks {
+			animation: none;
 		}
 	}
 
