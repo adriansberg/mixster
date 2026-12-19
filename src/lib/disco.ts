@@ -11,13 +11,13 @@ export const DISCO_COLORS = DECADES.filter((d) => d.start !== 1980).map(
 export const STOP_COLOR = '#ff2d40';
 
 const FLICKER_MS = 140; // ~7 colour changes a second
-const FLICKER_FOR_MS = 21_000;
-const SLOWDOWN = 1.15; // each slow step lasts 15% longer than the last
+const FLICKER_FOR_MS = 13_300;
+const SLOWDOWN = 1.2; // each slow step lasts 20% longer than the last
 const LAST_STEP_MS = 1_200; // keep slowing until steps take this long
 
 /**
  * Times (ms from start) at which the colour changes. The last one is the
- * landing on red: ~21 s of flicker plus ~9 s of slowdown, about 30 s in all.
+ * landing on red: ~13 s of flicker plus ~7 s of slowdown, about 20 s in all.
  */
 export function discoTicks(): number[] {
 	const ticks: number[] = [];

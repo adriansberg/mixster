@@ -5,9 +5,9 @@ describe('discoTicks', () => {
 	const ticks = discoTicks();
 	const steps = ticks.map((t, i) => t - (ticks[i - 1] ?? 0));
 
-	it('lands on red after about 30 seconds', () => {
-		expect(ticks.at(-1)).toBeGreaterThan(29_000);
-		expect(ticks.at(-1)).toBeLessThan(31_000);
+	it('lands on red after about 20 seconds', () => {
+		expect(ticks.at(-1)).toBeGreaterThan(19_000);
+		expect(ticks.at(-1)).toBeLessThan(21_000);
 	});
 
 	it('flickers fast, then only ever slows down', () => {
