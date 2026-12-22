@@ -27,3 +27,27 @@ export function discoTicks(): number[] {
 	while (step < LAST_STEP_MS) ticks.push((t += step *= SLOWDOWN));
 	return ticks;
 }
+
+/**
+ * Plays a tick schedule: onTick(passed) runs now and as each tick passes, then
+ * onEnd after the last. Looked up by clock, so ticks missed while the tab was
+ * throttled or hidden are skipped instead of replayed in a burst. Returns a
+ * cancel function.
+ */
+export function runTicks(
+	ticks: number[],
+	onTick: (passed: number) => void,
+	onEnd: () => void
+) {
+	const start = performance.now();
+	let timeout: ReturnType<typeof setTimeout>;
+	const step = () => {
+		const elapsed = performance.now() - start;
+		const next = ticks.findIndex((t) => t > elapsed);
+		if (next === -1) return onEnd();
+		onTick(next);
+		timeout = setTimeout(step, ticks[next] - elapsed);
+	};
+	step();
+	return () => clearTimeout(timeout);
+}

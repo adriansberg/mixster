@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount, onDestroy } from 'svelte';
+	import { scale } from 'svelte/transition';
 	import { browser } from '$app/environment';
 	import {
 		Check,
 		ChevronLeft,
+		Dices,
 		Disc3,
 		Ellipsis,
 		Laptop,
@@ -21,11 +23,13 @@
 	} from 'lucide-svelte';
 	import { Button } from '$lib/components/ui/button';
 	import Sheet from '$lib/components/sheet.svelte';
+	import Board from '$lib/components/board.svelte';
 	import { DECADES, decadeOf, timelinePosition, SPECTRUM } from '$lib/decades';
 	import { haptic } from '$lib/utils';
 	import { parsePlaylistState, STORAGE_KEY } from '$lib/config/playlist-state';
 	import { createSpotifyPlayer } from '$lib/client/spotify-player.svelte';
-	import { DISCO_COLORS, STOP_COLOR, discoTicks } from '$lib/disco';
+	import { DISCO_COLORS, STOP_COLOR, discoTicks, runTicks } from '$lib/disco';
+	import { CATEGORIES, answerFor, spinTicks } from '$lib/board';
 
 	let currentTrack = $state<Track | null>(null);
 	let isRevealed = $state(false);
@@ -66,16 +70,27 @@
 	// slows down and lands on red, which stops the music.
 	let disco = $state<'off' | 'spinning' | 'stopped'>('off');
 	let discoColor = $state(STOP_COLOR);
-	let discoTimeout: ReturnType<typeof setTimeout> | undefined;
+	let cancelDisco: (() => void) | undefined;
+
+	// Board-game mode: each round starts with a spin of the ball, whose light
+	// lands on the category everyone answers. `lit` is the tile in the light.
+	const BOARD_MODE_KEY = 'mixster_board_mode';
+	let boardMode = $state(false);
+	let lit = $state<number | null>(null);
+	let spinning = $state(false);
+	let cancelSpin: (() => void) | undefined;
+	const pick = $derived(!spinning && lit !== null ? CATEGORIES[lit] : null);
 
 	// The decade colour floods the screen on reveal, the disco light while the
-	// timer runs; violet ambience otherwise.
+	// timer runs, the lit category on the board; violet ambience otherwise.
 	const era = $derived(
 		disco !== 'off'
 			? discoColor
 			: revealedYear !== null
 				? decadeOf(revealedYear).color
-				: '#6d4aff'
+				: boardMode && lit !== null
+					? CATEGORIES[lit].color
+					: '#6d4aff'
 	);
 
 	// Playback mode: 'sdk' = this browser tab is the Spotify device (audio plays
@@ -131,6 +146,7 @@
 	};
 
 	onMount(async () => {
+		boardMode = localStorage.getItem(BOARD_MODE_KEY) === '1';
 		// Get session data from localStorage
 		sessionId = localStorage.getItem('mixster_session_id') || '';
 		const state = parsePlaylistState(localStorage.getItem(STORAGE_KEY) ?? '');
@@ -214,7 +230,8 @@
 	}
 
 	onDestroy(() => {
-		clearTimeout(discoTimeout);
+		cancelDisco?.();
+		cancelSpin?.();
 		// onDestroy also runs during SSR teardown — guard browser-only APIs.
 		if (!browser) return;
 		document.removeEventListener('visibilitychange', handleVisibility);
@@ -362,7 +379,8 @@
 		});
 	}
 
-	async function getNextSong() {
+	// `landed` holds the music back until the board's spin has stopped.
+	async function getNextSong(landed?: Promise<void>) {
 		haptic();
 		// Keep the screen awake (requested from the user gesture so it isn't denied).
 		requestWakeLock();
@@ -398,6 +416,7 @@
 				return;
 			}
 
+			await landed;
 			currentTrack = result.track;
 			songsPlayed += 1;
 			await playSong(result.track.id);
@@ -509,30 +528,71 @@
 		haptic();
 		disco = 'spinning';
 		const ticks = discoTicks();
-		const start = performance.now();
-		const step = () => {
-			const elapsed = performance.now() - start;
-			// Looked up by clock, so changes missed while the tab was throttled
-			// or hidden are skipped instead of replayed in a burst.
-			const next = ticks.findIndex((t) => t > elapsed);
-			if (next === -1) {
+		cancelDisco = runTicks(
+			ticks,
+			(next) => {
+				discoColor = DISCO_COLORS[next % DISCO_COLORS.length];
+				// A roulette click on each slow step (Android vibration).
+				if (ticks[next] - (ticks[next - 1] ?? 0) > 300) haptic(4);
+			},
+			() => {
 				disco = 'stopped';
 				discoColor = STOP_COLOR;
 				haptic([220, 90, 220]);
 				pausePlayback();
-				return;
 			}
-			discoColor = DISCO_COLORS[next % DISCO_COLORS.length];
-			// A roulette click on each slow step (Android vibration).
-			if (ticks[next] - (ticks[next - 1] ?? 0) > 300) haptic(4);
-			discoTimeout = setTimeout(step, ticks[next] - elapsed);
-		};
-		step();
+		);
 	}
 
 	function stopDisco() {
-		clearTimeout(discoTimeout);
+		cancelDisco?.();
 		disco = 'off';
+	}
+
+	// Spin the board: the light runs round the tiles and lands on a random
+	// category. The next song loads meanwhile and starts once it has landed.
+	function spinBoard() {
+		if (spinning) return;
+		const from = lit ?? 0;
+		const to = Math.floor(Math.random() * CATEGORIES.length);
+		const ticks = spinTicks(from, to);
+		stopDisco();
+		isRevealed = false;
+		spinning = true;
+		const landed = new Promise<void>((resolve) => {
+			cancelSpin = runTicks(
+				ticks,
+				(passed) => {
+					lit = (from + passed) % CATEGORIES.length;
+					if (ticks[passed] - (ticks[passed - 1] ?? 0) > 250) haptic(4);
+				},
+				() => {
+					lit = to;
+					spinning = false;
+					haptic([30, 40, 60]);
+					resolve();
+				}
+			);
+		});
+		// Called inside the tap, so iOS lets the player unlock audio.
+		getNextSong(landed);
+	}
+
+	// The ball in the middle of the board spins between rounds and runs the
+	// timer during one, like the real thing.
+	const hubSpins = $derived(!currentTrack || isRevealed || spinning);
+
+	function tapHub() {
+		if (hubSpins) spinBoard();
+		else if (disco === 'spinning') stopDisco();
+		else startDisco();
+	}
+
+	function setBoardMode(on: boolean) {
+		boardMode = on;
+		lit = null; // an old category must not carry over to an unspun song
+		localStorage.setItem(BOARD_MODE_KEY, on ? '1' : '0');
+		haptic();
 	}
 
 	async function checkYearWithAi() {
@@ -689,7 +749,10 @@
 	style:--era={era}
 >
 	<div
-		class={['era-glow', (isRevealed || disco !== 'off') && 'on']}
+		class={[
+			'era-glow',
+			(isRevealed || disco !== 'off' || (boardMode && lit !== null)) && 'on'
+		]}
 		aria-hidden="true"
 	></div>
 	{#if disco !== 'off'}
@@ -718,41 +781,12 @@
 
 	<main class="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
 		<div
-			class="m-auto flex w-full max-w-lg flex-col items-center gap-4 px-6 py-3"
+			class={[
+				'm-auto flex w-full max-w-lg flex-col items-center gap-4 px-6 py-3',
+				boardMode && 'md:max-w-2xl'
+			]}
 		>
-			<!-- The card: a spinning record until the reveal flips it to the cover -->
-			<div class="card">
-				<div
-					class={['card-inner', isRevealed && currentTrack && 'flipped']}
-					aria-hidden={!isRevealed}
-				>
-					<div class="face back">
-						{#if disco === 'off'}
-							<div class={['vinyl', isPlaying && 'spinning']}>
-								<div class="vinyl-label" style:background={VINYL_LABEL}></div>
-							</div>
-							<div class="sheen"></div>
-						{:else}
-							<div
-								class={['ball', 'big', disco]}
-								style:--light={discoColor}
-							></div>
-						{/if}
-					</div>
-					<div class="face front">
-						{#if currentTrack?.albumArt}
-							<img
-								src={currentTrack.albumArt}
-								alt={isRevealed ? `Cover: ${currentTrack.album ?? ''}` : ''}
-								decoding="async"
-							/>
-						{:else}
-							<div class="grid size-full place-items-center bg-(--era)/30">
-								<Disc3 class="size-12 opacity-50" aria-hidden="true" />
-							</div>
-						{/if}
-					</div>
-				</div>
+			{#snippet tapToPlayOverlay()}
 				{#if showTapToPlay}
 					<button class="tap-to-play" onclick={tapToPlay}>
 						<span class="tap-disc">
@@ -761,7 +795,79 @@
 						Trykk for å spille
 					</button>
 				{/if}
-			</div>
+			{/snippet}
+
+			{#if boardMode && !isRevealed}
+				<!-- The board: the disco ball spins the category, then runs the timer -->
+				<div class="board-slot">
+					<Board {lit} landed={pick !== null}>
+						<button
+							class={[
+								'ball',
+								'hub',
+								spinning && 'fast',
+								disco,
+								hubSpins && !spinning && !loading && 'invite'
+							]}
+							style:--light={disco !== 'off'
+								? discoColor
+								: lit !== null
+									? CATEGORIES[lit].color
+									: undefined}
+							aria-label={hubSpins
+								? 'Snurr diskokula'
+								: disco === 'spinning'
+									? 'Stopp tiden'
+									: 'Start tiden'}
+							disabled={spinning ||
+								loading ||
+								requiresReauth ||
+								(sdkConnecting && !currentTrack)}
+							onclick={tapHub}
+						></button>
+					</Board>
+					{@render tapToPlayOverlay()}
+				</div>
+			{:else}
+				<!-- The card: a spinning record until the reveal flips it to the cover -->
+				<div
+					class="card"
+					in:scale={{ start: 0.85, duration: boardMode ? 400 : 0 }}
+				>
+					<div
+						class={['card-inner', isRevealed && currentTrack && 'flipped']}
+						aria-hidden={!isRevealed}
+					>
+						<div class="face back">
+							{#if disco === 'off'}
+								<div class={['vinyl', isPlaying && 'spinning']}>
+									<div class="vinyl-label" style:background={VINYL_LABEL}></div>
+								</div>
+								<div class="sheen"></div>
+							{:else}
+								<div
+									class={['ball', 'big', disco]}
+									style:--light={discoColor}
+								></div>
+							{/if}
+						</div>
+						<div class="face front">
+							{#if currentTrack?.albumArt}
+								<img
+									src={currentTrack.albumArt}
+									alt={isRevealed ? `Cover: ${currentTrack.album ?? ''}` : ''}
+									decoding="async"
+								/>
+							{:else}
+								<div class="grid size-full place-items-center bg-(--era)/30">
+									<Disc3 class="size-12 opacity-50" aria-hidden="true" />
+								</div>
+							{/if}
+						</div>
+					</div>
+					{@render tapToPlayOverlay()}
+				</div>
+			{/if}
 
 			<div class="w-full text-center" aria-live="polite">
 				{#if currentTrack && isRevealed}
@@ -769,11 +875,32 @@
 					<p class="truncate text-[17px] text-muted">
 						{currentTrack.artists.join(', ')}
 					</p>
+					{#if boardMode && pick && year !== null}
+						<p class="answer" style:--c={pick.color}>
+							{pick.name}:
+							<strong>{answerFor(pick, currentTrack, year)}</strong>
+						</p>
+					{/if}
 				{:else if currentTrack && disco === 'stopped'}
 					<h1 class="text-[22px] font-bold" style:color={STOP_COLOR}>
 						Tiden er ute!
 					</h1>
 					<p class="text-[17px] text-muted">Musikken er stoppet. Snu kortet!</p>
+				{:else if boardMode && spinning}
+					<h1 class="text-[22px] font-bold">Snurrer …</h1>
+					<p class="text-[17px] text-muted">Lyset velger kategori.</p>
+				{:else if boardMode && pick}
+					<h1 class="text-[22px] font-bold" style:color={pick.color}>
+						{pick.name}
+					</h1>
+					<p class="text-[17px] text-muted">
+						{disco === 'spinning' ? 'Skriv før lyset blir rødt.' : pick.rule}
+					</p>
+				{:else if boardMode && !currentTrack}
+					<h1 class="text-[22px] font-bold">Snurr diskokula</h1>
+					<p class="text-[17px] text-muted">
+						Lyset velger hva dere skal gjette denne runden.
+					</p>
 				{:else if currentTrack}
 					<h1 class="text-[22px] font-bold">Hvilket år?</h1>
 					<p class="text-[17px] text-muted">
@@ -791,7 +918,7 @@
 				{/if}
 			</div>
 
-			{#if currentTrack}
+			{#if currentTrack && (isRevealed || !boardMode)}
 				<div class="w-full">
 					{#key isRevealed}
 						<p
@@ -904,10 +1031,25 @@
 			</p>
 		{/if}
 
-		{#if !currentTrack}
+		{#if boardMode && hubSpins}
 			<Button
 				class="w-full"
-				onclick={getNextSong}
+				onclick={spinBoard}
+				loading={spinning || loading || sdkConnecting}
+				disabled={requiresReauth}
+			>
+				{sdkConnecting
+					? 'Kobler til Spotify …'
+					: spinning
+						? 'Snurrer …'
+						: loading
+							? 'Henter sang …'
+							: 'Snurr'}
+			</Button>
+		{:else if !currentTrack}
+			<Button
+				class="w-full"
+				onclick={() => getNextSong()}
 				loading={loading || sdkConnecting}
 				disabled={requiresReauth}
 			>
@@ -954,7 +1096,7 @@
 				{:else}
 					<Button
 						class="flex-1"
-						onclick={getNextSong}
+						onclick={() => getNextSong()}
 						{loading}
 						disabled={requiresReauth}
 					>
@@ -967,6 +1109,27 @@
 </div>
 
 <Sheet bind:open={menuOpen} title="Spill">
+	<div class="group-list mb-4">
+		<label class="group-row w-full">
+			<span class="menu-icon"><Dices class="size-5" /></span>
+			<span class="group-row-main">
+				<span class="min-w-0 flex-1">
+					<span class="block text-[17px]">Brettspill</span>
+					<span class="block text-[13px] text-muted">
+						Snurr diskokula for å velge kategori hver runde.
+					</span>
+				</span>
+				<input
+					type="checkbox"
+					role="switch"
+					class="switch"
+					style:--switch-on={CATEGORIES[3].color}
+					checked={boardMode}
+					onchange={(e) => setBoardMode(e.currentTarget.checked)}
+				/>
+			</span>
+		</label>
+	</div>
 	<div class="group-list">
 		{#if mode === 'connect'}
 			<button
@@ -1105,6 +1268,14 @@
 		flex: none;
 		perspective: 1200px;
 	}
+	/* As large as the screen allows: all of a phone's width, more on an iPad,
+	   leaving room for the text and buttons. */
+	.board-slot {
+		position: relative;
+		width: min(100%, max(280px, 100dvh - 330px), 640px);
+		flex: none;
+	}
+
 	.card-inner {
 		position: absolute;
 		inset: 0;
@@ -1238,6 +1409,30 @@
 	.ball.mini {
 		--tile: 5px;
 		width: 1.75rem;
+	}
+	/* The ball as the board's hub. Turns fast while spinning, steadily while
+	   the timer runs, and breathes when it is waiting for a spin. */
+	.ball.hub {
+		--tile: clamp(10px, 4cqw, 20px);
+		width: 100%;
+		box-shadow:
+			0 0 60px color-mix(in oklab, var(--era) 60%, transparent),
+			0 10px 30px rgb(0 0 0 / 0.5);
+	}
+	.ball.hub.spinning::before {
+		animation: turn 1.6s linear infinite;
+	}
+	.ball.hub.fast::before {
+		animation: turn 0.5s linear infinite;
+	}
+	.ball.hub.stopped {
+		animation: alarm 600ms ease-in-out 3;
+	}
+	.ball.hub.invite {
+		animation: breathe 1.6s ease-in-out infinite;
+	}
+	.ball.hub:disabled {
+		cursor: default;
 	}
 	.ball.big {
 		width: 78%;
@@ -1414,6 +1609,26 @@
 		to {
 			left: 94%;
 		}
+	}
+
+	/* The right answer for the round's category, on the reveal. */
+	.answer {
+		display: inline-flex;
+		max-width: 100%;
+		margin-top: 0.625rem;
+		padding: 0.375rem 0.75rem;
+		gap: 0.375rem;
+		border-radius: 0.75rem;
+		background: color-mix(in oklab, var(--c) 18%, transparent);
+		color: var(--c);
+		font-size: 15px;
+		font-weight: 600;
+	}
+	.answer strong {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--color-ink);
 	}
 
 	.banner {
